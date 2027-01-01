@@ -44,3 +44,10 @@ NewPipeExtractor (رخصة GPL-3.0) و OkHttp و Jsoup و AndroidX Media3 و Roo
 
 ## الاستخدام المسؤول
 نزّل فقط ما تملكه أو يُسمح لك بتنزيله. التطبيق لا يتجاوز DRM أو الاشتراكات المدفوعة أو تسجيل الدخول. التزم بشروط كل منصة.
+
+## الرخصة · License
+Copyright (C) 2026 appworks100-ctrl
+
+هذا المشروع مرخّص برخصة **GNU GPL v3.0** (انظر ملف `LICENSE`). المكونات الخارجية تبقى تحت رخصها الأصلية.
+
+Licensed under the GNU General Public License v3.0. Third-party components keep their own licenses.
