@@ -1,6 +1,6 @@
 # KONA Play
 
-**[⬇️ تنزيل APK (الإصدار 1.0.13) · Download APK](https://github.com/appworks100-ctrl/kona-android-video-downloader-media-player/releases/download/v1.0.13/KONA_Play_1.0.13.apk)** · أندرويد 10 فأحدث · [ملاحظات الإصدار](https://github.com/appworks100-ctrl/kona-android-video-downloader-media-player/releases/tag/v1.0.13)
+**[⬇️ تنزيل APK (الإصدار 1.0.13) · Download APK](https://github.com/appworks100-ctrl/kona-play-android-media-player-video-downloader/releases/download/v1.0.13/KONA_Play_1.0.13.apk)** · أندرويد 10 فأحدث · [ملاحظات الإصدار](https://github.com/appworks100-ctrl/kona-play-android-media-player-video-downloader/releases/tag/v1.0.13)
 
 <p align="center">
   <img src="screenshots/home.png" width="24%" alt="الشاشة الرئيسية">
