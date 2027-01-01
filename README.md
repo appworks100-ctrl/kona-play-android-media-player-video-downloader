@@ -1,5 +1,16 @@
 # KONA Media Downloader (KONA Play)
 
+**[⬇️ تنزيل APK (الإصدار 1.0.13) · Download APK](https://github.com/appworks100-ctrl/kona-android-video-downloader-media-player/releases/download/v1.0.13/KONA_Play_1.0.13.apk)** · أندرويد 10 فأحدث · [ملاحظات الإصدار](https://github.com/appworks100-ctrl/kona-android-video-downloader-media-player/releases/tag/v1.0.13)
+
+<p align="center">
+  <img src="screenshots/home.png" width="24%" alt="الشاشة الرئيسية">
+  <img src="screenshots/downloads.png" width="24%" alt="شاشة التنزيلات">
+  <img src="screenshots/music.png" width="24%" alt="مكتبة الموسيقى">
+  <img src="screenshots/player.png" width="24%" alt="المشغّل والمؤثرات البصرية">
+</p>
+
+<sub>اللقطات من الإصدار 1.0.13 على محاكي أندرويد، بملفات صوتية مولّدة للعرض.</sub>
+
 تطبيق أندرويد (Kotlin و Jetpack Compose و Material 3) يجمع بين **تنزيل** الفيديو والصوت الذي تملكه أو يحق لك تنزيله، و**مشغّل وسائط** متكامل. الإصدار 1.0.13.
 
 *An Android downloader and media player for content you own or are allowed to download.*
