@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lib_edit_title">تعديل القناة</string>
+    <string name="lib_delete_confirm">حذف \"%s\" من القائمة؟</string>
+    <string name="lib_restore_hidden">إظهار القنوات المحذوفة مرة أخرى (%d)</string>
+    <string name="lib_edit_hint">اضغط مطولاً على القناة أو على ⋮ لتعديلها أو حذفها.</string>
+    <string name="viz_title">نمط المؤثر الصوتي</string>
+    <string name="viz_note">الحركة التي تظهر خلف الموسيقى في المشغل.</string>
+    <string name="viz_classic">كلاسيكي</string>
+    <string name="viz_galactic">رحلة المجرّة</string>
+    <string name="viz_ridges">خطوط الجبال</string>
+    <string name="viz_glass">أعمدة زجاجية</string>
+    <string name="viz_wave">الموجة الهادئة</string>
+    <string name="viz_aurora">موجات الشفق</string>
+    <string name="viz_bloom">الزهرة الدائرية</string>
+    <string name="viz_mountains">الجبال المتناظرة</string>
+    <string name="viz_blob">الكرة السائلة</string>
+    <string name="viz_cone_nebula">برق السديم - Nebula lightning</string>
+    <string name="viz_heavy_warning">قد يسبب إبطاء الجهاز وزيادة استهلاك البطارية</string>
+</resources>

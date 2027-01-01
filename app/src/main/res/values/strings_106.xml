@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_ready">Hear it. See it. Feel it.</string>
+    <string name="palette_graphite">Graphite</string>
+    <string name="viz_classic_group">Classic</string>
+    <string name="viz_advanced_group">Advanced</string>
+    <string name="viz_advanced_note">Detailed scenes that work the phone harder.</string>
+    <string name="fx_two_pass_hint">2 pass runs the equalizer twice, so every boost is doubled. Turn the volume down before using it: the sound can distort and harm your ears or speakers.</string>
+    <string name="set_parked_short">Video only while parked</string>
+    <string name="set_parked_note">Android Auto: sound only while driving</string>
+    <string name="set_rescan_short">Auto rescan</string>
+    <string name="set_rescan_note">Looks for new or deleted media at startup</string>
+    <string name="near_title">Nearby devices</string>
+    <string name="near_bt">Bluetooth</string>
+    <string name="near_tv">TVs and network speakers</string>
+    <string name="near_scan">Search</string>
+    <string name="near_scanning">Searching…</string>
+    <string name="near_this_phone">This phone</string>
+    <string name="near_paired">Paired</string>
+    <string name="near_pair">Pair</string>
+    <string name="near_pairing">Pairing…</string>
+    <string name="near_connected">Connected</string>
+    <string name="near_playing_here">Playing here</string>
+    <string name="near_connect_hint">Paired, not connected. Android lets only its own Bluetooth screen connect a device: tap to open it.</string>
+    <string name="near_bt_permission">Allow nearby devices to search over Bluetooth</string>
+    <string name="near_bt_off">Bluetooth is off. Tap to turn it on.</string>
+    <string name="near_location_off">Turn on Location so this Android version can search over Bluetooth.</string>
+    <string name="near_no_bt">No audio devices found. Put the device in pairing mode and search again.</string>
+    <string name="near_no_tv">No TV or speaker found. Both must be on the same Wi-Fi.</string>
+    <string name="near_no_wifi">Connect the phone to Wi-Fi first.</string>
+    <string name="near_mirror">Mirror the screen (Smart View / Cast)</string>
+    <string name="near_output">Android audio output</string>
+    <string name="near_casting">Playing on %s</string>
+    <string name="near_connecting">Connecting to %s…</string>
+    <string name="near_stop">Stop on the device</string>
+    <string name="near_failed">The device could not play this file. Its format may not be supported there.</string>
+    <string name="near_lost">The connection to the device was lost.</string>
+    <string name="near_nothing">Play something first, then choose the device.</string>
+    <string name="near_unknown">Unknown device</string>
+    <string name="near_channel">Playing on another device</string>
+    <string name="near_note">The equalizer, video effects and visualizers do not apply on the TV.</string>
+</resources>

@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>معاينة Cone Nebula</title>
+<meta name="claude:search" content="Live preview of the Cone Nebula music visualizer: an endless flight through nine deep-space scenes that react to sound. A tap opens hidden controls to play a demo beat or a sound file, pick a scene and switch between vivid and soft colours. Full-screen WebGL, dark, no text on the picture.">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#000;color:#f2f0fa;font:16px/1.5 system-ui,"Segoe UI",Tahoma,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:manipulation}
+#p{position:fixed;inset-inline:0;bottom:0;padding:14px 16px calc(14px + env(safe-area-inset-bottom));background:#0d0a1ce8;border-top:1px solid #ffffff2e;max-height:62vh;overflow:auto;transition:opacity .2s}
+#p[hidden]{display:block;opacity:0;pointer-events:none;visibility:hidden}
+.r{display:flex;flex-wrap:wrap;gap:8px;max-width:760px;margin:0 auto 10px}
+button,label.b{min-height:44px;padding:8px 16px;border-radius:22px;border:1px solid #ffffff3d;background:#ffffff14;color:inherit;font:inherit;font-size:15px;cursor:pointer;display:inline-flex;align-items:center}
+button[aria-pressed=true]{background:#e9e4ff;color:#150f2b;border-color:#e9e4ff}
+button:focus-visible,label.b:focus-within{outline:3px solid #6fd3ff;outline-offset:2px}
+label.b input{position:absolute;width:1px;height:1px;opacity:0}
+#e{position:fixed;inset:0;display:grid;place-content:center;text-align:center;padding:24px}#e[hidden]{display:none}
+</style></head><body>
+<canvas id="c" tabindex="0" aria-label="مشهد Cone Nebula. اضغط لإظهار أدوات التحكم"></canvas>
+<div id="p" hidden>
+ <div class="r"><button id="beat" aria-pressed="false">إيقاع تجريبي</button><label class="b">اختر ملفاً صوتياً<input type="file" id="file" accept="audio/*,video/*"></label><button id="stop">إيقاف الصوت</button></div>
+ <div class="r" id="ph"></div>
+ <div class="r"><button id="viv" aria-pressed="true">ألوان قوية</button><button id="sof" aria-pressed="false">ألوان هادئة</button></div>
+</div>
+<div id="e" hidden>هذا المتصفح لا يدعم WebGL 2، جرّب Chrome على الهاتف أو الكمبيوتر.</div>
+<script>
+{
+// Same shaders, scene table and formulas as the app (ConeNebulaV2*.kt). S and PHASES are generated from the Kotlin files.
+const S=/*SHADERS*/;
+const DEF=/*DEFAULTS*/;
+const PHASES=/*PHASES*/;
+const WANDER=/*WANDER*/;
+const $=i=>document.getElementById(i),TAU=6.2831853,{sin,cos,exp,min,max,floor,abs,PI}=Math,R=Math.random;
+const clamp=(x,a,b)=>min(b,max(a,x)),wrap=(x,p)=>x-floor(x/p)*p,fr=x=>x-floor(x);
+const hash1=i=>{let h=Math.imul(i,374761393);h=Math.imul(h^(h>>>13),1274126177);h^=h>>>16;return(h>>>0)/4294967295*2-1};
+const vnoise=x=>{const i=floor(x),f=x-i,u=f*f*f*(f*(f*6-15)+10);return hash1(i)*(1-u)+hash1(i+1)*u};
+
+// ---- scene director
+const KEYS=Object.keys(DEF);
+const D={cur:0,next:-1,t:0,dur:1,hold:20,locked:-1,time:0,hist:[0],from:null,mix:{...PHASES[0].p},P:{},
+ pick(e){e=clamp(e,0,1);const w=PHASES.map((p,i)=>{if(i===D.cur)return 0;let x=p.w*Math.pow(.4,D.hist.slice(-3).filter(h=>h===i).length);if(p.id==='exhale')x*=PHASES[D.cur].hot?1.6:.5;return x*(p.hot?.6+.9*e:1.3-.7*e)});let r=R()*w.reduce((a,b)=>a+b);for(let i=0;i<w.length;i++){r-=w[i];if(r<=0&&w[i]>0)return i}return(D.cur+1)%PHASES.length},
+ go(i){if(i===(D.next>=0?D.next:D.cur))return;D.from={...D.mix};D.next=i;D.t=0;D.dur=4+R()*4},
+ lock(id){const i=PHASES.findIndex(p=>p.id===id);if(i===D.locked)return;D.locked=i;if(i>=0)D.go(i);else if(D.next<0)D.hold=min(D.hold,4+R()*4)},
+ update(dt,e){D.time+=dt;if(D.next>=0){D.t+=dt;const t=min(1,D.t/D.dur),q=t*t*t*(t*(t*6-15)+10),to=PHASES[D.next].p;for(const k of KEYS)D.mix[k]=D.from[k]+(to[k]-D.from[k])*q;if(t>=1){D.cur=D.next;D.next=-1;D.hist.push(D.cur);if(D.hist.length>8)D.hist.shift();const h=PHASES[D.cur].hold;D.hold=h[0]+R()*(h[1]-h[0])}}
+  else if(D.locked<0){D.hold-=dt;if(D.hold<=0)D.go(D.pick(e))}
+  Object.assign(D.P,D.mix);WANDER.forEach(([k,a,m],j)=>{const n=vnoise(D.time*.045+j*17.3)*.7+vnoise(D.time*.11+j*5.1)*.3;if(m)D.P[k]*=1+a*n;else D.P[k]+=a*n})}};
+
+// ---- sound: 30 bands like the app's analyzer, then the beat follower
+const A={bass:0,mid:0,high:0,beat:0,snap:0,presence:0,energy:0,t:97.13};
+const band=(lo,hi,at,re)=>({lo,hi,at,re,env:0,peak:.5,slow:0,h:0,
+ level(raw,live,dt){let s=0;if(live)for(let i=lo;i<=hi;i++)s+=raw[i];s/=hi-lo+1;this.peak=max(s,.25,this.peak*exp(-dt*.22));const v=Math.pow(s/this.peak,1.35);this.env+=(v-this.env)*(1-exp(-dt/(v>this.env?at:re)))},
+ hit(dt){this.slow+=(this.env-this.slow)*(1-exp(-dt/.32));const o=clamp((this.env-this.slow-.05)*2.8,0,1);this.h=o>this.h?this.h+(o-this.h)*(1-exp(-dt/.012)):this.h*exp(-dt/.17);return this.h}});
+const Bb=band(0,2,.012,.17),Bm=band(6,20,.025,.22),Bh=band(23,29,.01,.13);
+const listen=(raw,live,dt)=>{A.presence+=((live?1:0)-A.presence)*(1-exp(-dt/(live?.12:.8)));for(const b of[Bb,Bm,Bh])b.level(raw,live,dt);const hb=Bb.hit(dt),hh=Bh.hit(dt);A.t+=dt;const t=A.t,mix=(o,s)=>o+(min(1.5,s)-o)*A.presence;
+ A.bass=mix(.3+.2*vnoise(t*.085)+.07*vnoise(t*.31+11),Bb.env);A.mid=mix(.34+.2*vnoise(t*.061+31)+.06*vnoise(t*.23+5),Bm.env);A.high=mix(.26+.16*vnoise(t*.17+71)+.05*vnoise(t*.53+2),Bh.env);A.beat=mix(0,hb);A.snap=mix(0,hh);
+ A.energy+=((live?(Bb.env+Bm.env)*.5:0)-A.energy)*(1-exp(-dt/6))};
+let ac,an,freq,edges,tilt,loud=-40,el,src,timer=0,mode='';
+const raw=new Float32Array(30);
+const ensure=()=>{if(!ac){ac=new(window.AudioContext||webkitAudioContext)();an=ac.createAnalyser();an.fftSize=1024;an.smoothingTimeConstant=0;an.connect(ac.destination);freq=new Float32Array(512);const hz=ac.sampleRate/1024,top=min(16000,ac.sampleRate/2-hz);edges=[];let pv=1;for(let b=0;b<=30;b++){pv=min(511,max(pv+(b?1:0),floor(40*Math.pow(top/40,b/30)/hz)));edges.push(pv)}tilt=edges.map(e=>3*Math.log2(max(1,e*hz/40)))}ac.resume()};
+const readSound=()=>{if(!mode||!ac||(mode==='file'&&el.paused))return false;an.getFloatFrequencyData(freq);const db=[];let m=-120;for(let b=0;b<30;b++){let p=-200;for(let k=edges[b];k<max(edges[b]+1,edges[b+1]);k++)p=max(p,freq[k]);db.push(p+6+tilt[b]);m=max(m,db[b])}loud=max(m,loud-.045,-40);for(let b=0;b<30;b++){const v=clamp((db[b]-loud+30)/30,0,1);raw[b]=v*v*(3-2*v)}return m>-70};
+const stop=()=>{clearInterval(timer);mode='';if(el){el.pause();URL.revokeObjectURL(el.src);src.disconnect();el=null}bus?.disconnect();bus=null;$('beat').setAttribute('aria-pressed',false)};
+let bus=null;
+const beat=()=>{stop();ensure();mode='beat';$('beat').setAttribute('aria-pressed',true);bus=ac.createGain();bus.gain.value=.7;bus.connect(an);
+ const nb=ac.createBuffer(1,ac.sampleRate*.3,ac.sampleRate),nd=nb.getChannelData(0);for(let i=0;i<nd.length;i++)nd[i]=R()*2-1;
+ const env=(t,v,d)=>{const g=ac.createGain();g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);g.connect(bus);return g};
+ const osc=(type,f,t,v,d,f2)=>{const o=ac.createOscillator();o.type=type;o.frequency.setValueAtTime(f,t);if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+.09);o.connect(env(t,v,d));o.start(t);o.stop(t+d)};
+ const noise=(t,v,d,f)=>{const n=ac.createBufferSource(),q=ac.createBiquadFilter();n.buffer=nb;q.type='highpass';q.frequency.value=f;n.connect(q);q.connect(env(t,v,d));n.start(t);n.stop(t+d)};
+ const N=[55,55,65.4,49],L=[440,523,659,784,659,523,587,494];let s=0,at=ac.currentTime+.1;const st=60/116/4;
+ const run=()=>{while(at<ac.currentTime+.25){const q=s%16,bar=(s>>4)%8,n=N[(s>>4)%4];if(q%4===0&&!(bar===7&&q>7))osc('sine',150,at,.95,.3,48);if(q===4||q===12)noise(at,.4,.18,1500);if(q%2===0)noise(at,q%4===2?.22:.1,.05,7000);if(q%4===2)osc('sawtooth',n*2,at,.14,.2);if(bar>1&&q%2===0)osc('triangle',L[(s/2+bar)%8|0]*(bar>5?2:1),at,.13,.28);s++;at+=st}};run();timer=setInterval(run,60)};
+
+// ---- GL
+const cv=$('c'),gl=cv.getContext('webgl2',{alpha:false,antialias:false,depth:false,powerPreference:'high-performance'});
+if(!gl)$('e').hidden=false;else{
+const HDR=!!(gl.getExtension('EXT_color_buffer_float')||gl.getExtension('EXT_color_buffer_half_float')),OUT=HDR?1:.4;
+const prog=(v,f,defs='')=>{const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,'#version 300 es\n'+defs+S.PRE+s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(h));gl.attachShader(p,h)}gl.linkProgram(p);const c={},u=n=>n in c?c[n]:c[n]=gl.getUniformLocation(p,n);
+ return{p,use(){gl.useProgram(p)},i(n,x){gl.uniform1i(u(n),x)},f(n,...a){gl['uniform'+a.length+'f'](u(n),...a)},v2(n,a){gl.uniform2fv(u(n),a)},m3(n,a){gl.uniformMatrix3fv(u(n),false,a)},tex(n,k,t,g=gl.TEXTURE_2D){gl.activeTexture(gl.TEXTURE0+k);gl.bindTexture(g,t);gl.uniform1i(u(n),k)}}};
+const target=()=>({w:0,h:0,size(w,h){this.w=w;this.h=h;if(!this.tex){this.tex=gl.createTexture();this.fb=gl.createFramebuffer()}gl.bindTexture(gl.TEXTURE_2D,this.tex);for(const p of[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,p,gl.LINEAR);for(const p of[gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D,0,HDR?gl.RGBA16F:gl.RGBA8,w,h,0,gl.RGBA,HDR?gl.HALF_FLOAT:gl.UNSIGNED_BYTE,null);gl.bindFramebuffer(gl.FRAMEBUFFER,this.fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,this.tex,0);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT)},bind(){gl.bindFramebuffer(gl.FRAMEBUFFER,this.fb);gl.viewport(0,0,this.w,this.h)}});
+const C=S.COMMON,pNoise=prog(S.FULL_V,S.NOISE_F),pGas=prog(S.FULL_V,C+S.GAS_F),pAcc=prog(S.FULL_V,S.ACCUM_F),pDot=prog(C+S.PARTICLE_V,C+S.PARTICLE_F,'#define SEGS 1\n'),pStr=prog(C+S.PARTICLE_V,C+S.PARTICLE_F,'#define SEGS 10\n'),pRib=prog(C+S.RIBBON_V,S.RIBBON_F),pComp=prog(S.FULL_V,S.COMPOSITE_F),pHigh=prog(S.FULL_V,S.HIGH_F),pBlur=prog(S.FULL_V,S.BLUR_F),pComb=prog(S.FULL_V,S.COMBINE_F),pFin=prog(S.FULL_V,S.FINAL_F);
+const T3=gl.TEXTURE_3D,noiseT=gl.createTexture();gl.bindTexture(T3,noiseT);gl.texStorage3D(T3,8,gl.RGBA8,128,128,128);gl.texParameteri(T3,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(T3,gl.TEXTURE_MAG_FILTER,gl.LINEAR);for(const p of[gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T,gl.TEXTURE_WRAP_R])gl.texParameteri(T3,p,gl.REPEAT);
+const nfb=gl.createFramebuffer(),black=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,black);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+const attr=(l,n,d,inst)=>{gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(d),gl.STATIC_DRAW);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,0,0);if(inst)gl.vertexAttribDivisor(l,1)};
+const at=(r,x)=>r[0]+(r[1]-r[0])*x;
+const LAY=[{n:'stars',segs:1,count:9000,len:160,r:[9,85],rp:.7,size:[.05,.17],br:[.18,1],hot:.05,sp:[1,1],hg:.5,mp:3,tr:1,ce:.5,cm:0,gl:0,mc:0,ff:.72,sf:.55},{n:'dust',segs:1,count:36000,len:36,r:[.9,6.2],rp:.9,size:[.006,.02],br:[.35,1.6],hot:.07,sp:[.85,1.15],hg:1.1,mp:12,tr:.45,ce:.1,cm:1,gl:1,mc:0,ff:.45,sf:.5},{n:'motes',segs:1,count:240,len:9,r:[.25,2.6],rp:.6,size:[.01,.03],br:[.14,.42],hot:0,sp:[.6,.9],hg:.3,mp:14,tr:.2,ce:.6,cm:1,gl:0,mc:3,ff:.72,sf:1},{n:'streaks',segs:10,count:2400,len:50,r:[.7,7],rp:.75,size:[.008,.022],br:[1.6,5],hot:.08,sp:[1,1.8],hg:.8,mp:4,tr:1,ce:.12,cm:2,gl:.4,mc:0,ff:.72,sf:.67}];
+for(const l of LAY){l.vao=gl.createVertexArray();gl.bindVertexArray(l.vao);const s=[],a=[],b=[];for(let i=0;i<=l.segs;i++)s.push(i/l.segs,-1,0,i/l.segs,1,0);attr(0,3,s);for(let i=0;i<l.count;i++){a.push(R()*TAU,at(l.r,Math.pow(R(),l.rp)),R()*l.len,R());const z=R();b.push(at(l.size,z*z),at(l.br,R())*(R()<l.hot?2.2:1),max(1,Math.round(at(l.sp,R())*20))/20,R())}attr(1,4,a,1);attr(2,4,b,1)}
+const rv=gl.createVertexArray();gl.bindVertexArray(rv);{const s=[],a=[],b=[];for(let i=0;i<=160;i++)s.push(i/160,-1,i/160,1);attr(0,2,s);for(let i=0;i<40;i++){a.push(R()*TAU,.42+R()*.48,R()*72,R());b.push(10+R()*16,.025+Math.pow(R(),1.6)*.07,(.35+R()*.9)*(R()<.15?1.8:1),R())}attr(1,4,a,1);attr(2,4,b,1)}
+gl.bindVertexArray(null);
+const KER=[6,10,14,18,22].map(r=>{const s=r/3,g=[];for(let i=0;i<=r;i++)g.push(i<r?exp(-.5*i*i/(s*s)):0);const sum=2*g.reduce((a,b)=>a+b)-g[0],o=[];for(let i=1;i<r;i+=2){const a=g[i],b=g[i+1];o.push((i*a+(i+1)*b)/(a+b),(a+b)/sum)}return{w0:g[0]/sum,o:new Float32Array(o)}});
+const TI=[[400,.3,26,0,.35,.5,.55],[480,.36,32,0,.5,.65,.7],[560,.42,38,1,.7,.8,.85],[640,.48,44,1,.85,1,1],[720,.55,52,1,1,1,1]];
+const gas=target(),acc=[target(),target()],scene=target(),mips=[0,1,2,3,4].map(target),tmps=[0,1,2,3,4].map(target),bo=target();
+let ti=1,ceil=4,W=1,H=1,fresh=true,ai=0;
+const size=()=>{const q=min(devicePixelRatio||1,3),w=innerWidth*q,h=innerHeight*q,k=min(1,900/min(w,h));W=cv.width=max(1,floor(w*k));H=cv.height=max(1,floor(h*k));const t=TI[ti],z=min(1,t[0]/min(W,H)),sw=max(16,floor(W*z)),sh=max(16,floor(H*z));scene.size(sw,sh);const gw=max(16,floor(sw*t[1])),gh=max(16,floor(sh*t[1]));gas.size(gw,gh);acc.forEach(a=>a.size(gw,gh));fresh=true;if(HDR){let bw=sw>>1,bh=sh>>1;for(let i=0;i<5;i++){bw=max(1,bw>>1);bh=max(1,bh>>1);mips[i].size(bw,bh);tmps[i].size(bw,bh)}bo.size(mips[0].w,mips[0].h)}};
+addEventListener('resize',size);size();
+const tri=()=>{gl.bindVertexArray(null);gl.drawArrays(gl.TRIANGLES,0,3)};
+let slice=0;const makeNoise=()=>{gl.disable(gl.BLEND);gl.bindFramebuffer(gl.FRAMEBUFFER,nfb);gl.viewport(0,0,128,128);pNoise.use();pNoise.f('uSize',128);for(let i=0;i<8;i++,slice++){gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,noiseT,0,slice);pNoise.f('uLayer',slice);tri()}if(slice>=128){gl.bindTexture(T3,noiseT);gl.generateMipmap(T3)}};
+
+let soft=false,vr=1,vivid=1,time=0,travel=0,flow=0,rot=0,evo=0,pc=0,frame=0,speed=0,inflow=0,rr=0,lx=0,ly=0,roll=0,focal=1,camZ=0,path=[0,0,0,0],pang=0,bloom=.4,expo=1.45,pv={roll:0,focal:1,lx:0,ly:0,travel:0,flow:0,rot:0};
+const mv=(s,v)=>s+(v-s)*vr,tun=z=>{const k=TAU/1600;return[sin(z*k*11)*path[0]+sin(z*k*27+1.3)*path[1],cos(z*k*8)*path[2]+sin(z*k*21+.7)*path[3]]};
+const step=dt=>{time+=dt;D.update(dt,A.energy*A.presence);const P=D.P,calm=.72+.28*A.presence,to=soft?0:1;vr+=(to-vr)*(1-exp(-dt/.45));if(abs(to-vr)<5e-3)vr=to;vivid=vr*vr*(3-2*vr);
+ speed=P.speed*mv(1,1.35)*calm*(.8+.7*A.bass+1.3*A.beat);inflow=P.inflow*(.7+.5*A.bass+.7*A.beat);rr=P.twist*speed+P.spin*calm*(1+1.2*A.mid+1.5*A.beat);travel+=speed*dt;flow+=inflow*dt;rot+=rr*dt;evo+=dt*P.evoRate*(.7+.3*calm)*(1+1.6*A.mid);pc+=dt*(1+1.6*A.bass+3*A.beat);frame++;
+ camZ=wrap(travel,1600);const c=P.curve;path=[c*1.7,c*.55,c*1.3,c*.5];roll=P.roll*(vnoise(time*.045+3.1)*.75+vnoise(time*.12+9.7)*.25)+.12*sin(rot*.13);const a=tun(camZ),b=tun(camZ+8);lx=P.lookFollow*(b[0]-a[0])/8+P.wander*vnoise(time*.06+21);ly=P.lookFollow*(b[1]-a[1])/8+P.wander*vnoise(time*.06+57);
+ focal=P.focal*(1+.07*A.beat);pang=P.planeAngle+.14*P.planar*vnoise(time*.035+91)-wrap(rot,TAU);bloom=P.bloom*mv(1,1.3)*(.85+.3*A.bass+.65*A.beat);expo=P.exposure*mv(1,1.12)*(.95+.16*A.beat)};
+const shared=p=>{const P=D.P;p.f('uPathA',...path);p.f('uTwist',P.twist);p.f('uRot',wrap(rot,TAU));p.f('uShear',P.shear);p.f('uFunnel',P.funnel);p.f('uFunnelLen',P.funnelLen);p.f('uLook',lx,ly);p.f('uRoll',roll);p.f('uFocal',focal);p.f('uCamZ',camZ);p.f('uOut',OUT);p.f('uPlanar',P.planar);p.f('uPlaneGap',P.gap);p.f('uPlaneAngle',pang);p.f('uPlaneOffset',P.planeOffset);p.f('uBokehSize',1);p.f('uBokehOpacity',.85);p.f('uBokehCap',.018);p.f('uBokehNear',.25,1.8);p.f('uBokehCeil',.684);p.f('uVivid',vivid);p.f('uRadius',P.radius*(1+.1*A.beat));p.f('uXY',P.xy*mv(1,1.3));p.f('uHueC',P.hueC+.04*vnoise(time*.03+77));p.f('uHueS',P.hueS);p.f('uFlowZ',wrap(flow,1600));p.f('uD0',fr(evo*.011),fr(-evo*.008),fr(evo*.019))};
+const render=()=>{const P=D.P,t=TI[ti],light=P.light*(.6+.8*A.bass+1.2*A.beat),lh=.5+.5*sin((P.hueC+.2)*TAU),lg=.78+.06*lh,lb=.58+.3*lh;gl.disable(gl.BLEND);
+ const br=P.breath*(vnoise(time*.085+40)*.8+.2*sin(time*.52));gas.bind();let p=pGas;p.use();shared(p);p.tex('uNoise',0,noiseT,T3);p.f('uRes',gas.w,gas.h);p.i('uSteps',t[2]);p.f('uShadow',t[3]);p.f('uFrame',frame%10000);p.f('uD1',fr(-evo*.006),fr(evo*.009),fr(evo*.013));p.f('uD2',fr(evo*.031),fr(evo*.022),fr(-evo*.04));
+ for(const[n,v]of[['uShell',P.shell],['uDensity',P.density*(1+.7*br)*(1+.2*A.bass)],['uThr',P.thr-.035*br],['uKnee',P.knee],['uWarpAmt',P.warp*(.75+.75*A.mid)],['uDetail',P.detail*(.8+.5*A.high)],['uWisp',P.wisp*(.8+.5*A.high)],['uDust',P.dust],['uBand',P.band],['uBandPhase',wrap(evo*.35,TAU)],['uHueR',P.hueR],['uCoreGold',P.coreGold],['uFog',P.fog],['uNear',P.near],['uSpectrum',P.spectrum],['uSideHue',P.sideHue],['uVeins',P.veins*vivid*(.7+.6*A.high+1.1*A.snap)],['uGlow',P.glow*mv(1,.7)],['uPulse',0],['uLight',light*mv(1,.3)]])p.f(n,v);p.f('uLightCol',1,lg,lb);tri();
+ const wr=acc[ai],rd=acc[1-ai];ai=1-ai;const lo=clamp((speed-4)/10,0,1);wr.bind();p=pAcc;p.use();p.tex('uCur',0,gas.tex);p.tex('uPrev',1,rd.tex);p.f('uRes',gas.w,gas.h);p.f('uHist',fresh?0:Math.pow(.84+.07*lo-.12*min(1,A.beat),sdt*60));p.f('uApproach',(travel-pv.travel)-(flow-pv.flow));p.f('uShellR',P.radius*(1-.35*P.funnel)*(1-P.planar)+max(P.gap,.8)*P.planar);p.f('uDRot',rot-pv.rot);p.f('uLoose',lo);p.f('uTent',mv(1,.7));p.f('uCamCur',roll,focal,lx,ly);p.f('uCamPrev',pv.roll,pv.focal,pv.lx,pv.ly);tri();fresh=false;pv={roll,focal,lx,ly,travel,flow,rot};
+ const sw=scene.w,sh=scene.h;scene.bind();p=pComp;p.use();p.tex('uNeb',0,wr.tex);p.tex('uNoise',1,noiseT,T3);p.f('uRes',sw,sh);p.f('uNebRes',gas.w,gas.h);const cr=cos(roll),sr=sin(roll),cx=-lx*focal,cy=-ly*focal;p.f('uCenter',cr*cx-sr*cy,sr*cx+cr*cy);p.f('uBlur',min(.05,P.blur*speed/16));p.f('uLight',light*mv(1,.35));p.f('uLightCol',1,lg,lb);p.f('uGasGain',.82+.28*A.bass+.6*A.beat);p.f('uHaze',P.haze*(.9+.5*A.beat));p.f('uHazeHue',P.hazeHue+.05*vnoise(time*.02+5));p.f('uHazeRot',wrap(rot*.5+roll,TAU));p.f('uHazeZ',fr(time*.0021));p.f('uCoreDark',max(P.coreDark,.3*vr));p.f('uRing',P.ring*(.7+.5*A.bass+.9*A.beat));p.f('uOut',OUT);p.f('uSharpen',0);tri();
+ gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);const px=min(sw,sh)/720,rb=P.ribbons*(.65+.45*A.bass+.8*A.beat+.9*P.jag*A.snap);
+ if(rb>.002){p=pRib;p.use();shared(p);p.f('uTravelMod',wrap(travel,72));p.f('uFlowMod',wrap(flow,72));p.f('uWin',72);p.f('uRes',sw,sh);p.f('uAmount',rb);p.f('uHelix',P.helix);p.f('uUndulate',P.undulate*(1+.7*A.mid));p.f('uEvo',wrap(evo*4,600));p.f('uFlowPhase',wrap(pc*8,600));p.f('uSegH',1/160);p.f('uMaxPx',max(4,18*px*t[6]));p.f('uFar',min(42,P.ribbonFar));p.f('uWidth',P.ribbonWidth*(1+.35*A.beat));p.f('uJag',P.jag);gl.bindVertexArray(rv);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,322,floor(40*t[5]))}
+ let bd=null;for(const l of LAY){p=l.segs===1?pDot:pStr;if(p!==bd){p.use();shared(p);p.tex('uNoise',0,noiseT,T3);p.f('uRes',sw,sh);p.f('uTime',wrap(time,600));bd=p}
+  const du=l.n==='dust',st=l.n==='stars',sk=l.n==='streaks',am=st?P.stars*mv(1,1.6)*(.75+.5*A.high+.7*A.snap):du?P.glitter*mv(1,3)*(.7+.5*A.high+.9*A.snap):sk?max(P.streaks,.3*vr)*(.55+.6*A.bass+1.3*A.beat):P.motes*mv(1,.7)*(.9+.4*A.beat);if(am<.002)continue;const s=.03*P.trail*l.tr*(du?mv(1,2.5):1);
+  for(const[n,v]of[['uLen',l.len],['uTravelMod',wrap(travel,l.len*20)],['uFlowMod',wrap(flow,l.len)],['uCamTrail',speed*s],['uFlowTrail',inflow*s],['uRotTrail',rr*s],['uAmount',am],['uHigh',min(1.5,A.high+.6*A.snap)],['uHighGain',l.hg],['uMaxPx',max(2,l.mp*px*t[6])],['uCentre',du||st?mv(l.ce,.015):l.ce],['uCoreDark',P.coreDark],['uFarFade',l.ff],['uAperture',P.aperture*mv(1,.6)],['uFocus',P.focus],['uMinCoc',l.mc],['uGasGlitter',l.gl],['uColorMode',l.cm],['uSizeMul',(du||sk?mv(1,1.5):1)*(1+.25*(sk?A.beat:A.snap))]])p.f(n,v);
+  gl.bindVertexArray(l.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,(l.segs+1)*2,max(1,floor(l.count*(l.n==='motes'?1:t[4])*mv(l.sf,1))))}
+ gl.disable(gl.BLEND);
+ if(HDR){mips[0].bind();p=pHigh;p.use();p.tex('tx',0,scene.tex);p.f('uTh',.95);p.f('uKnee',.45);tri();p=pBlur;p.use();for(let i=0;i<5;i++){const k=KER[i],m=mips[i],q=tmps[i];p.i('uN',k.o.length/2);p.f('uW0',k.w0);p.v2('uOW',k.o);q.bind();p.tex('tx',0,i?mips[i-1].tex:m.tex);p.f('uDir',1/m.w,0);tri();m.bind();p.tex('tx',0,q.tex);p.f('uDir',0,1/m.h);tri()}bo.bind();p=pComb;p.use();for(let i=0;i<5;i++)p.tex('b'+i,i,mips[i].tex);p.f('uStrength',bloom);p.f('uRadius',.68);tri()}
+ gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);p=pFin;p.use();p.tex('tDiffuse',0,scene.tex);p.tex('tBloom',1,HDR?bo.tex:black);p.m3('uHue',[1,0,0,0,1,0,0,0,1]);p.f('uExposure',expo);p.f('uSat',P.sat*mv(1,1.22));p.f('uVignette',.42);p.f('uCA',.0012+.004*A.beat);p.f('uIn',1/OUT);p.f('uHuePreserve',mv(.42,.55));p.f('uContrast',.3*vr);p.f('uVibrance',.35*vr);p.f('uRes',W,H);tri()};
+let last=performance.now(),sdt=1/60,ema=1/60,slow=0,good=0,cool=3,lastLive=-1e9;
+const adapt=dt=>{ema+=(dt-ema)*.05;cool-=dt;if(cool>0)return;if(ema>1/50){slow+=dt;good=0}else if(ema<1/57){good+=dt;slow=0}else slow=good=0;const re=()=>{slow=good=0;cool=2.5;size()};if(slow>1.5&&ti>0){ceil=--ti;ema=1/55;re()}else if(good>5&&ti<ceil){ti++;re()}};
+const tick=(dt,now)=>{sdt+=(min(dt,.05)-sdt)*.12;const ok=readSound();if(ok)lastLive=now;else raw.fill(0);listen(raw,!!mode&&now-lastLive<500,min(dt,.05));step(sdt);render()};
+const loop=now=>{requestAnimationFrame(loop);let dt=(now-last)/1000;if(dt<.0125)return;last=now;if(slice<128){makeNoise();return}if(!(dt>0)||dt>.25)dt=sdt;tick(dt,now);adapt(dt)};
+requestAnimationFrame(loop);
+cv.addEventListener('webglcontextlost',()=>location.reload());
+}
+
+// ---- controls: hidden until the picture is tapped
+let hide=0;const show=v=>{$('p').hidden=!v;clearTimeout(hide);if(v)hide=setTimeout(()=>show(false),9000)};
+cv.addEventListener('click',()=>show($('p').hidden));cv.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')show($('p').hidden)});$('p').addEventListener('click',()=>show(true));
+$('beat').onclick=()=>mode==='beat'?stop():beat();$('stop').onclick=stop;
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;stop();ensure();el=new Audio(URL.createObjectURL(f));el.loop=true;src=ac.createMediaElementSource(el);src.connect(an);mode='file';el.play().catch(stop);e.target.value=''};
+const names={drift:'انجراف',warp:'اندفاع',corridor:'ممر الطاقة',vortex:'دوامة',exhale:'هدوء',plane:'طيف',twin:'مستويان',storm:'عاصفة',ink:'حبر'};
+$('ph').innerHTML='<button data-i="" aria-pressed="true">تلقائي</button>'+PHASES.map(p=>`<button data-i="${p.id}" aria-pressed="false">${names[p.id]}</button>`).join('');
+$('ph').onclick=e=>{const b=e.target.closest('button');if(!b)return;D.lock(b.dataset.i);for(const x of $('ph').children)x.setAttribute('aria-pressed',x===b)};
+const look=s=>{soft=s;$('viv').setAttribute('aria-pressed',!s);$('sof').setAttribute('aria-pressed',s)};$('viv').onclick=()=>look(false);$('sof').onclick=()=>look(true);
+}
+</script></body></html>

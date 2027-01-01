@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lib_edit_title">Edit channel</string>
+    <string name="lib_delete_confirm">Remove \"%s\" from the list?</string>
+    <string name="lib_restore_hidden">Show removed channels again (%d)</string>
+    <string name="lib_edit_hint">Long-press a channel, or use ⋮, to edit or remove it.</string>
+    <string name="viz_title">Visualizer style</string>
+    <string name="viz_note">The animation shown behind music in the player.</string>
+    <string name="viz_classic">Classic</string>
+    <string name="viz_galactic">Galactic Journey</string>
+    <string name="viz_ridges">Ridge Lines</string>
+    <string name="viz_glass">Glass Bars</string>
+    <string name="viz_wave">Calm Wave</string>
+    <string name="viz_aurora">Aurora Waves</string>
+    <string name="viz_bloom">Circular Bloom</string>
+    <string name="viz_mountains">Mirror Mountains</string>
+    <string name="viz_blob">Liquid Blob</string>
+    <string name="viz_cone_nebula">Nebula lightning</string>
+    <string name="viz_heavy_warning">May slow the device and use more battery.</string>
+</resources>

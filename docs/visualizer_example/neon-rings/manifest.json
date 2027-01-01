@@ -1,0 +1,16 @@
+{
+  "format": "kona-visualizer",
+  "formatVersion": 1,
+  "id": "neon-rings",
+  "name": "Neon Rings",
+  "nameAr": "حلقات النيون",
+  "author": "KONA Play",
+  "version": "1.0",
+  "baseHue": 195,
+  "heavy": false,
+  "params": [
+    { "id": "rings", "name": "Number of rings", "nameAr": "عدد الحلقات", "min": 3, "max": 12, "default": 7 },
+    { "id": "glow",  "name": "Glow",            "nameAr": "التوهج",      "min": 0.2, "max": 2, "default": 1 },
+    { "id": "spin",  "name": "Rotation",        "nameAr": "الدوران",     "min": 0, "max": 2, "default": 1 }
+  ]
+}

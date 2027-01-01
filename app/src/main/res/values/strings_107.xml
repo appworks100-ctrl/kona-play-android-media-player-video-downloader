@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="viz_model">%s - Model</string>
+    <string name="rec_saved_video">Saved in Movies/KONA MD/Recordings</string>
+    <string name="rec_sound_only">The picture of this channel cannot be recorded, so only the sound is recorded.</string>
+    <string name="fxv_recovered">The video effects stopped the picture, so they were turned off and playback restarted.</string>
+    <string name="rec_failed">Recording failed: %1$s</string>
+</resources>

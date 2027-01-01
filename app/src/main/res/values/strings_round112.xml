@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bar_connecting">Connecting…</string>
+    <string name="player_back_to_app">Back to KONA Play</string>
+</resources>

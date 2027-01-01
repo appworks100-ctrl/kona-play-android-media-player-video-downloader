@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bar_paused">Paused</string>
+    <string name="viz_added_group">Added by you</string>
+    <string name="viz_add">Add a style from a file</string>
+    <string name="viz_adding">Checking the file…</string>
+    <string name="viz_added">Added: %1$s</string>
+    <string name="viz_add_not_pack">This is not a visualizer style file (.kviz).</string>
+    <string name="viz_add_newer">This style needs a newer version of the app.</string>
+    <string name="viz_add_manifest">The description inside the file has a mistake.</string>
+    <string name="viz_add_shader">The drawing code of this style does not work on this device.</string>
+    <string name="viz_add_large">The file is too large (4 MB at most).</string>
+    <string name="viz_restore">Bring back deleted app styles (%1$d)</string>
+    <string name="viz_delete_title">Delete %1$s</string>
+    <string name="viz_delete_app">It disappears from the list. It came with the app, so you can bring it back later.</string>
+    <string name="viz_delete_added">The style file is removed for good. To use it again, add it from its file.</string>
+    <string name="viz_delete_sum">To confirm, type the result:</string>
+</resources>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bar_paused">متوقف مؤقتاً</string>
+    <string name="viz_added_group">أضفتها أنت</string>
+    <string name="viz_add">إضافة نمط من ملف</string>
+    <string name="viz_adding">جارٍ فحص الملف…</string>
+    <string name="viz_added">تمت إضافة: %1$s</string>
+    <string name="viz_add_not_pack">هذا الملف ليس ملف نمط (‎.kviz).</string>
+    <string name="viz_add_newer">هذا النمط يحتاج إصداراً أحدث من التطبيق.</string>
+    <string name="viz_add_manifest">يوجد خطأ في بيانات النمط داخل الملف.</string>
+    <string name="viz_add_shader">رسم هذا النمط لا يعمل على هذا الجهاز.</string>
+    <string name="viz_add_large">الملف كبير جداً (الحد 4 ميغابايت).</string>
+    <string name="viz_restore">استعادة أنماط التطبيق المحذوفة (%1$d)</string>
+    <string name="viz_delete_title">حذف %1$s</string>
+    <string name="viz_delete_app">سيختفي من القائمة. هذا النمط جاء مع التطبيق، لذلك يمكنك استعادته لاحقاً.</string>
+    <string name="viz_delete_added">سيُحذف النمط نهائياً. لاستخدامه مرة أخرى أضفه من ملفه.</string>
+    <string name="viz_delete_sum">للتأكيد اكتب الناتج:</string>
+</resources>

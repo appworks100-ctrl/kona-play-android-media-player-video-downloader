@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_ready">اسمعها. شاهدها. عِشها.</string>
+    <string name="palette_graphite">جرافيت</string>
+    <string name="viz_classic_group">كلاسيكي</string>
+    <string name="viz_advanced_group">متقدم</string>
+    <string name="viz_advanced_note">مشاهد مفصّلة تتطلب أداءً أعلى من الهاتف.</string>
+    <string name="fx_two_pass_hint">\"تمريرتان\" تشغّل المعادل مرتين فيتضاعف كل رفع. اخفض الصوت قبل استخدامها، فقد يتشوّه الصوت ويؤذي السمع أو السماعات.</string>
+    <string name="set_parked_short">الفيديو أثناء الوقوف فقط</string>
+    <string name="set_parked_note">أندرويد أوتو: صوت فقط أثناء القيادة</string>
+    <string name="set_rescan_short">إعادة الفحص التلقائي</string>
+    <string name="set_rescan_note">يبحث عن الملفات الجديدة أو المحذوفة عند فتح التطبيق</string>
+    <string name="near_title">الأجهزة القريبة</string>
+    <string name="near_bt">بلوتوث</string>
+    <string name="near_tv">الشاشات وسماعات الشبكة</string>
+    <string name="near_scan">بحث</string>
+    <string name="near_scanning">جارٍ البحث…</string>
+    <string name="near_this_phone">هذا الهاتف</string>
+    <string name="near_paired">مقترن</string>
+    <string name="near_pair">اقتران</string>
+    <string name="near_pairing">جارٍ الاقتران…</string>
+    <string name="near_connected">متصل</string>
+    <string name="near_playing_here">الصوت هنا</string>
+    <string name="near_connect_hint">مقترن وغير متصل. أندرويد يسمح بالاتصال من شاشة البلوتوث الخاصة به فقط: اضغط لفتحها.</string>
+    <string name="near_bt_permission">اسمح بالأجهزة القريبة للبحث عبر البلوتوث</string>
+    <string name="near_bt_off">البلوتوث مغلق. اضغط لتشغيله.</string>
+    <string name="near_location_off">شغّل الموقع ليتمكن هذا الإصدار من أندرويد من البحث عبر البلوتوث.</string>
+    <string name="near_no_bt">لم تظهر أجهزة صوت. ضع الجهاز في وضع الاقتران ثم ابحث مرة أخرى.</string>
+    <string name="near_no_tv">لم تظهر شاشة أو سماعة. يجب أن يكون الجهازان على شبكة Wi-Fi نفسها.</string>
+    <string name="near_no_wifi">وصّل الهاتف بشبكة Wi-Fi أولًا.</string>
+    <string name="near_mirror">عرض شاشة الهاتف (Smart View / Cast)</string>
+    <string name="near_output">مخرج الصوت في أندرويد</string>
+    <string name="near_casting">يعمل على %s</string>
+    <string name="near_connecting">جارٍ الاتصال بـ %s…</string>
+    <string name="near_stop">إيقاف على الجهاز</string>
+    <string name="near_failed">لم يتمكن الجهاز من تشغيل هذا الملف. قد لا يدعم صيغته.</string>
+    <string name="near_lost">انقطع الاتصال بالجهاز.</string>
+    <string name="near_nothing">شغّل مقطعًا أولًا ثم اختر الجهاز.</string>
+    <string name="near_unknown">جهاز غير معروف</string>
+    <string name="near_channel">التشغيل على جهاز آخر</string>
+    <string name="near_note">المعادل ومؤثرات الفيديو والأنماط البصرية لا تنطبق على الشاشة الأخرى.</string>
+</resources>

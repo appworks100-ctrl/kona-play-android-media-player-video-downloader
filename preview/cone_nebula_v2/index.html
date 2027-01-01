@@ -1,0 +1,1100 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>معاينة Cone Nebula</title>
+<meta name="claude:search" content="Live preview of the Cone Nebula music visualizer: an endless flight through nine deep-space scenes that react to sound. A tap opens hidden controls to play a demo beat or a sound file, pick a scene and switch between vivid and soft colours. Full-screen WebGL, dark, no text on the picture.">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#000;color:#f2f0fa;font:16px/1.5 system-ui,"Segoe UI",Tahoma,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:manipulation}
+#p{position:fixed;inset-inline:0;bottom:0;padding:14px 16px calc(14px + env(safe-area-inset-bottom));background:#0d0a1ce8;border-top:1px solid #ffffff2e;max-height:62vh;overflow:auto;transition:opacity .2s}
+#p[hidden]{display:block;opacity:0;pointer-events:none;visibility:hidden}
+.r{display:flex;flex-wrap:wrap;gap:8px;max-width:760px;margin:0 auto 10px}
+button,label.b{min-height:44px;padding:8px 16px;border-radius:22px;border:1px solid #ffffff3d;background:#ffffff14;color:inherit;font:inherit;font-size:15px;cursor:pointer;display:inline-flex;align-items:center}
+button[aria-pressed=true]{background:#e9e4ff;color:#150f2b;border-color:#e9e4ff}
+button:focus-visible,label.b:focus-within{outline:3px solid #6fd3ff;outline-offset:2px}
+label.b input{position:absolute;width:1px;height:1px;opacity:0}
+#e{position:fixed;inset:0;display:grid;place-content:center;text-align:center;padding:24px}#e[hidden]{display:none}
+</style></head><body>
+<canvas id="c" tabindex="0" aria-label="مشهد Cone Nebula. اضغط لإظهار أدوات التحكم"></canvas>
+<div id="p" hidden>
+ <div class="r"><button id="beat" aria-pressed="false">إيقاع تجريبي</button><label class="b">اختر ملفاً صوتياً<input type="file" id="file" accept="audio/*,video/*"></label><button id="stop">إيقاف الصوت</button></div>
+ <div class="r" id="ph"></div>
+ <div class="r"><button id="viv" aria-pressed="true">ألوان قوية</button><button id="sof" aria-pressed="false">ألوان هادئة</button></div>
+</div>
+<div id="e" hidden>هذا المتصفح لا يدعم WebGL 2، جرّب Chrome على الهاتف أو الكمبيوتر.</div>
+<script>
+{
+// Same shaders, scene table and formulas as the app (ConeNebulaV2*.kt). S and PHASES are generated from the Kotlin files.
+const S={
+PRE:String.raw`precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler3D;
+`,
+COMMON:String.raw`#define TAU 6.28318530718
+const float WORLD_PERIOD = 1600.0;
+
+uniform vec4  uPathA;     // tunnel centre-line amplitudes
+uniform float uTwist;     // radians of twist per world unit ahead of the camera
+uniform float uRot;       // accumulated rotational flow (radians)
+uniform float uShear;     // differential (spiral) rotation -- vortex phase
+uniform float uFunnel;    // 0..1 how strongly the tunnel narrows toward a singularity
+uniform float uFunnelLen; // depth scale of the funnel
+uniform vec2  uLook;      // camera look offset (vanishing point drift)
+uniform float uRoll;      // camera roll
+uniform float uFocal;     // focal length (1 = 90 deg across the short side)
+uniform float uCamZ;      // camera world depth, wrapped to [0, WORLD_PERIOD)
+uniform float uOut;       // HDR pre-scale: 1 on float targets, < 1 on 8-bit fallback targets
+
+// Planar morph: the flight space blends from a tunnel (gas on a cylinder) to
+// planes -- two parallel sheets at +-uPlaneGap, or, with a gap of 0, a single
+// sheet through the flight path that reads as a band of light across the
+// whole screen. uPlaneAngle tilts the sheets' normal in the tunnel frame.
+uniform float uPlanar;      // 0 tunnel .. 1 planes
+uniform float uPlaneGap;    // half distance between the two sheets (0 = one sheet)
+uniform float uPlaneAngle;  // sheet normal angle (radians)
+uniform float uPlaneOffset; // sheet offset along its normal
+
+// Noise space is a rotated copy of world space. Flying straight along the
+// tile's z axis would repeat the gas every tile (a visible rhythmic pulse at
+// speed). Instead the flight axis maps onto the lattice vector (152, 98, 390)
+// per world period -- the gas never repeats within a period, yet the period
+// still wraps exactly (lookups use scale factors 1, 0.5 and 3, all of which
+// keep that vector whole). The cross-section axes form an orthonormal basis
+// with it, so features are rotated, never sheared.
+const vec3 NOISE_ZDIR = vec3(152.0, 98.0, 390.0) / WORLD_PERIOD;   // |.| = 0.26868 per unit
+const vec3 NOISE_X = vec3(0.54187496, -0.84045912, 0.0);
+const vec3 NOISE_Y = vec3(0.76246659, 0.49159030, -0.42069428);
+vec3 noiseSpace(vec2 xy, float scaleXY, float z){
+  return (NOISE_X * xy.x + NOISE_Y * xy.y) * scaleXY + z * NOISE_ZDIR;
+}
+
+// ---- depth of field (shared by every sprite layer; the panel overrides these)
+uniform float uBokehSize;     // circle-of-confusion multiplier (1 = phase aperture)
+uniform float uBokehOpacity;  // brightness of defocused (bokeh) sprites
+uniform float uBokehCap;      // max disc radius as a fraction of half the short side
+uniform vec2  uBokehNear;     // near-plane fade: 0 at .x, fully visible from .y (world units)
+uniform float uBokehCeil;     // brightness ceiling of a disc: kept under the bloom threshold
+
+// Circle of confusion (radius, px) for a sprite at depth d, capped so that
+// foreground discs can never become oversized circles.
+float cocRadius(float d, float aperture, float focus, float halfMin, float extraPx){
+  float coc = aperture * uBokehSize * abs(1.0 / d - 1.0 / focus) * halfMin * 0.5 + extraPx * uBokehSize;
+  return min(coc, uBokehCap * uBokehSize * halfMin);
+}
+
+// Soft bokeh profile for a normalised radius (0 centre, 1 rim): a smooth bump
+// whose slope reaches zero at the rim -- no hard edge, no bright ring.
+float bokehProfile(float dist){
+  float q = clamp(1.0 - dist * dist, 0.0, 1.0);
+  return q * q * (1.0 - 0.2 * dist);
+}
+
+vec2 rotA(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c * v.x - s * v.y, s * v.x + c * v.y); }
+
+// Centre-line of the tunnel. Frequencies are whole harmonics of WORLD_PERIOD.
+vec2 tunnelPath(float z){
+  float k = TAU / WORLD_PERIOD;
+  return vec2(sin(z * k * 11.0) * uPathA.x + sin(z * k * 27.0 + 1.3) * uPathA.y,
+              cos(z * k * 8.0) * uPathA.z + sin(z * k * 21.0 + 0.7) * uPathA.w);
+}
+
+// Radius scale with depth ahead: the tunnel narrows into a far singularity.
+float funnelScale(float d){
+  float q = d / uFunnelLen;
+  return mix(1.0, 0.16 + 0.84 / (1.0 + q * q), uFunnel);
+}
+
+// Differential rotation: inner gas is rotated further than outer gas, which
+// shears clouds into spiral arms. Bounded, so it never winds up over time.
+float shearAngle(float r){ return uShear / (r + 0.35); }
+
+// Fold a tunnel-frame point onto the plane(s) (continuous, so ribbons never
+// jump between the two sheets): the normal component collapses toward +-gap,
+// the in-plane component spreads wider.
+vec2 planarFold(vec2 tf, float fs){
+  vec2 n = vec2(cos(uPlaneAngle), sin(uPlaneAngle));
+  vec2 tg = vec2(-n.y, n.x);
+  float yn = dot(tf, n), xt = dot(tf, tg);
+  float side = clamp(yn * 3.0, -1.0, 1.0);
+  float ynP = side * uPlaneGap * fs + yn * 0.08 + uPlaneOffset * fs;
+  return mix(tf, n * ynP + tg * xt * 1.8, uPlanar);
+}
+
+// Tunnel-frame polar point (theta, rad) at depth d ahead -> camera space.
+vec3 tunnelToCam(float theta, float rad, float d){
+  float fs = funnelScale(d);
+  float re = rad * fs;
+  float a = theta + shearAngle(re);
+  vec2 tf = vec2(cos(a), sin(a)) * re;
+  if (uPlanar > 0.001) tf = planarFold(tf, fs);
+  vec2 xy = rotA(tf, d * uTwist + uRot) + (tunnelPath(uCamZ + d) - tunnelPath(uCamZ));
+  return vec3(xy, d);
+}
+
+// Camera space -> screen position in units of half the short screen side.
+vec2 projectCam(vec3 c){
+  return rotA((c.xy / c.z - uLook) * uFocal, uRoll);
+}
+
+uniform float uVivid;      // look: 0 = soft cinematic, 1 = vivid (reference-like electric colours)
+
+// Palettes, linear RGB. t is ping-ponged so it never wraps through green.
+// soft:  cyan -> indigo blue -> muted violet -> rose-magenta -> stardust gold
+// vivid: electric cyan -> electric blue -> violet -> hot magenta -> fire orange
+vec3 paletteSoft(float t){
+  t = 1.0 - abs(1.0 - mod(t, 2.0));
+  const vec3 c0 = vec3(0.030, 0.480, 0.760);   // cyan
+  const vec3 c1 = vec3(0.090, 0.190, 0.720);   // indigo blue
+  const vec3 c2 = vec3(0.330, 0.160, 0.620);   // muted violet
+  const vec3 c3 = vec3(0.800, 0.150, 0.420);   // rose-magenta
+  const vec3 c4 = vec3(1.000, 0.600, 0.250);   // stardust gold
+  vec3 c = mix(c0, c1, smoothstep(0.00, 0.25, t));
+  c = mix(c, c2, smoothstep(0.25, 0.47, t));
+  c = mix(c, c3, smoothstep(0.47, 0.72, t));
+  c = mix(c, c4, smoothstep(0.72, 1.00, t));
+  return c;
+}
+vec3 paletteVivid(float t){
+  t = 1.0 - abs(1.0 - mod(t, 2.0));
+  const vec3 c0 = vec3(0.000, 0.620, 1.000);   // electric cyan
+  const vec3 c1 = vec3(0.040, 0.160, 1.000);   // electric blue
+  const vec3 c2 = vec3(0.420, 0.060, 1.000);   // violet
+  const vec3 c3 = vec3(1.000, 0.050, 0.480);   // hot magenta
+  const vec3 c4 = vec3(1.000, 0.380, 0.020);   // fire orange
+  vec3 c = mix(c0, c1, smoothstep(0.00, 0.25, t));
+  c = mix(c, c2, smoothstep(0.25, 0.47, t));
+  c = mix(c, c3, smoothstep(0.47, 0.72, t));
+  c = mix(c, c4, smoothstep(0.72, 1.00, t));
+  return c;
+}
+vec3 palette(float t){ return mix(paletteSoft(t), paletteVivid(t), uVivid); }
+
+// Vivid look: pull a hue toward two poles -- electric blue/cyan (cool) or fire
+// orange (warm) -- chosen by a 0..1 zone value, keeping some of the phase's
+// own hue. This gives the warm-cool contrast of the reference instead of an
+// average that lands in violet.
+float vividHue(float h, float zone, float phaseHueC){
+  float pole = mix(0.14, 0.97, zone) + (phaseHueC - 0.45) * 0.25;
+  return mix(h, pole, 0.6 * uVivid);
+}
+
+// Interleaved gradient noise: a well-distributed per-pixel jitter that
+// temporal accumulation resolves into smooth gradients.
+float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+`,
+FULL_V:String.raw`out vec2 vUv;
+void main(){
+  vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  vUv = q;
+  gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0);
+}
+`,
+NOISE_F:String.raw`uniform float uLayer;
+uniform float uSize;
+
+uvec3 pcg3d(uvec3 v){
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return v;
+}
+vec3 rnd3(ivec3 c, uint seed){
+  uvec3 h = pcg3d(uvec3(c) + uvec3(seed * 747796405u, seed * 2891336453u, seed * 277803737u));
+  return vec3(h) * (1.0 / 4294967295.0);
+}
+ivec3 wrapc(ivec3 c, int P){ return ((c % P) + P) % P; }
+
+float gcorner(ivec3 i, ivec3 o, vec3 f, int P, uint seed){
+  vec3 g = normalize(rnd3(wrapc(i + o, P), seed) * 2.0 - 1.0 + 1e-4);
+  return dot(g, f - vec3(o));
+}
+// periodic gradient noise, roughly in [-0.85, 0.85]
+float gnoise(vec3 x, int P, uint seed){
+  ivec3 i = ivec3(floor(x));
+  vec3 f = fract(x);
+  vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  float n000 = gcorner(i, ivec3(0,0,0), f, P, seed);
+  float n100 = gcorner(i, ivec3(1,0,0), f, P, seed);
+  float n010 = gcorner(i, ivec3(0,1,0), f, P, seed);
+  float n110 = gcorner(i, ivec3(1,1,0), f, P, seed);
+  float n001 = gcorner(i, ivec3(0,0,1), f, P, seed);
+  float n101 = gcorner(i, ivec3(1,0,1), f, P, seed);
+  float n011 = gcorner(i, ivec3(0,1,1), f, P, seed);
+  float n111 = gcorner(i, ivec3(1,1,1), f, P, seed);
+  return mix(mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+             mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y), u.z);
+}
+// periodic cellular F1 distance
+float cellular(vec3 x, int P, uint seed){
+  ivec3 i = ivec3(floor(x));
+  vec3 f = fract(x);
+  float d = 8.0;
+  for (int z = -1; z <= 1; z++)
+  for (int y = -1; y <= 1; y++)
+  for (int xx = -1; xx <= 1; xx++){
+    ivec3 o = ivec3(xx, y, z);
+    vec3 fp = vec3(o) + rnd3(wrapc(i + o, P), seed);
+    d = min(d, dot(fp - f, fp - f));
+  }
+  return sqrt(d);
+}
+out vec4 fragColor;
+void main(){
+  vec3 u = vec3(gl_FragCoord.xy, uLayer + 0.5) / uSize;   // 0..1 across the tile
+
+  float r = gnoise(u * 4.0, 4, 1u) + 0.5 * gnoise(u * 8.0, 8, 5u) + 0.25 * gnoise(u * 16.0, 16, 9u);
+  r /= 1.75;
+  float g = gnoise(u * 8.0, 8, 2u);
+  float b = gnoise(u * 8.0, 8, 3u);
+  float w = 0.625 * cellular(u * 4.0, 4, 4u) + 0.25 * cellular(u * 8.0, 8, 6u) + 0.125 * cellular(u * 16.0, 16, 8u);
+  float billow = 1.0 - w;
+
+  fragColor = vec4(
+    clamp(r * 1.55 + 0.5, 0.0, 1.0),
+    clamp(g * 1.30 + 0.5, 0.0, 1.0),
+    clamp(b * 1.30 + 0.5, 0.0, 1.0),
+    clamp((billow - 0.15) * 1.45, 0.0, 1.0));
+}
+`,
+GAS_F:String.raw`uniform sampler3D uNoise;
+uniform vec2  uRes;
+uniform int   uSteps;
+uniform float uShadow;     // quality flag: self-shadow fetch
+uniform float uFrame;
+
+uniform float uFlowZ;      // inflow offset along the axis (vortex), wrapped
+uniform vec3  uD0, uD1, uD2; // evolution drifts per lookup, wrapped to [0,1)
+
+uniform float uRadius, uShell, uDensity, uThr, uKnee, uXY;
+uniform float uWarpAmt, uDetail, uWisp, uDust, uBand, uBandPhase;
+uniform float uHueC, uHueS, uHueR, uCoreGold;
+uniform float uLight, uFog, uGlow, uPulse, uNear;
+uniform float uVeins;      // luminous vein filaments (vivid look)
+uniform float uSpectrum;   // hue gradient across a sheet's thickness (spectrum band)
+uniform float uSideHue;    // hue offset between the two parallel sheets
+uniform vec3  uLightCol;
+
+in vec2 vUv;
+
+const float NEAR = 0.30;
+const float FAR  = 60.0;
+const float LIGHT_DEPTH = 58.0;
+const float SZ = 0.26868;   // noise units per world unit along the axis, |NOISE_ZDIR|
+
+vec4 N(vec3 p, float lod){ return textureLod(uNoise, p, lod); }
+
+out vec4 fragColor;
+void main(){
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / (0.5 * min(uRes.x, uRes.y));
+  vec2 u = rotA(p, -uRoll) / uFocal + uLook;      // inverse of projectCam()
+  vec3 rd = normalize(vec3(u, 1.0));
+  float pixA = 2.0 / (min(uRes.x, uRes.y) * uFocal); // angular pixel size
+
+  vec2 camPath = tunnelPath(uCamZ);
+  // spatio-temporal jitter: IGN in space, golden-ratio (R1) sequence in time,
+  // so every pixel cycles through stratified step offsets frame after frame
+  float jit = fract(ign(gl_FragCoord.xy) + uFrame * 0.61803398875);
+  float ratio = pow(FAR / NEAR, 1.0 / float(uSteps));
+
+  vec3 col = vec3(0.0);
+  float T = 1.0;
+  const vec3 farTint = vec3(0.060, 0.055, 0.230);
+
+  for (int i = 0; i < 128; i++){
+    if (i >= uSteps) break;
+    float t  = NEAR * pow(ratio, float(i) + jit);
+    float dt = t * (ratio - 1.0);
+    float d  = t * rd.z;                       // depth ahead of the camera
+    float zW = uCamZ + d;
+
+    vec2 txy = rd.xy * t - (tunnelPath(zW) - camPath);
+    float r  = length(txy);
+    float fs = funnelScale(d);
+    float R  = uRadius * fs;
+    float W  = uShell * fs;
+
+    // into the twisting tunnel frame
+    vec2 tf  = rotA(txy, -(d * uTwist + uRot));
+
+    // envelopes (no fetch): distance to the gas surface blends from the
+    // cylinder (r - R) to the plane(s) (|y'| - gap); same for the inner wisps
+    vec2 pn = vec2(cos(uPlaneAngle), sin(uPlaneAngle));
+    float yp = dot(tf, pn) - uPlaneOffset * fs;
+    float gap = uPlaneGap * fs;
+    float dist = mix(r - R, abs(yp) - gap, uPlanar);
+    float x  = dist / W;
+    float nearK = smoothstep(0.2 * uNear, uNear, d);   // keep the lens clear: clouds sit at mid-distance
+    float env = exp(-x * x) * nearK;
+    float xi = mix(r - R * 0.52, abs(yp) - gap * 0.52, uPlanar) / (W * 0.45);
+    float envIn = exp(-xi * xi) * uWisp * nearK;
+    if (env * uDensity + envIn + env * uDust < 0.004) continue;   // empty space skip
+
+    // sheared, normalised by the funnel
+    vec2 tfs = rotA(tf, -shearAngle(r)) / fs;
+    vec3 Q = noiseSpace(tfs, uXY, zW + uFlowZ);
+
+    // band-limited sampling: mip level from this sample's footprint (lateral
+    // pixel cone and step length), in texels of the 128^3 volume
+    // (the vivid look prefilters less: crisper detail, the accumulator cleans up)
+    float footN = max(t * pixA * uXY, dt * SZ * mix(0.45, 0.36, uVivid)) * 128.0;
+    float lodB = log2(max(footN, 1.0));
+
+    // domain warp (also carries the large-scale colour zones in .r)
+    vec4 Wn = N(Q * 0.5 + uD1, lodB - 1.0);
+    vec3 wv = vec3(Wn.g, Wn.b, Wn.r) - 0.5;
+    vec3 Qw = Q + wv * uWarpAmt;
+
+    vec4 B  = N(Qw + uD0, lodB);
+    float lodD = lodB + 1.585;
+    float lod = 1.0 - smoothstep(1.0, 3.2, lodD);       // 1 = detail fully resolved
+    vec4 Dt = N(Q * 3.0 + wv * (uWarpAmt * 2.0) + uD2, lodD);
+
+    float cloudF = mix(B.r, B.a, 0.42) + (Dt.r - 0.5) * 0.42 * uDetail * mix(1.0, 1.5, uVivid);
+    // a filtered field has less variance: ease threshold toward the mean and
+    // widen the knee with LOD so distant gas becomes soft haze, not nothing
+    float lv = clamp(lodB * 0.25, 0.0, 1.0);
+    // vivid: crisper cloud edges (narrower knee) at the same coverage -- the
+    // threshold moves up by half the knee reduction, so each cloud's 50 %
+    // point stays put; distant haze is also kept thinner
+    float kneeV = uKnee * mix(1.0, 0.68, uVivid);
+    float thrE = mix(uThr + (uKnee - kneeV) * 0.5, mix(0.43, 0.53, uVivid), lv);
+    float kneeE = kneeV * (1.0 + 2.0 * lv);
+    float soft = smoothstep(thrE, thrE + kneeE, cloudF);
+    soft *= soft * (1.6 - 0.6 * soft);                // deeper voids, still a soft edge
+
+    // helical energy bands wrapping the flight path (corridor phase)
+    float bandBoost = 1.0;
+    if (uBand > 0.001){
+      float ang = atan(tfs.y, tfs.x);
+      float ph = 3.0 * ang - zW * (TAU * 96.0 / WORLD_PERIOD) + (Wn.r - 0.5) * 3.2 + uBandPhase;
+      float bnd = 0.5 + 0.5 * cos(ph);
+      bandBoost = mix(1.0, 0.12 + 2.4 * bnd * bnd * bnd, uBand);
+    }
+
+    float dens = env * soft * uDensity * bandBoost;
+
+    // fine wisps on the inner shell: thin ridges of the detail field; ridges
+    // widen and dim with distance so they never shimmer
+    float ridge = 1.0 - abs(Dt.g * 2.0 - 1.0);
+    float wisp = pow(ridge, 7.0) * smoothstep(0.40, 0.64, B.r) * envIn * lod;
+
+    // luminous veins: thin ridge sheets of the detail field inside the gas.
+    // Seen edge-on they read as bright electric filaments; they fade with
+    // LOD so they never shimmer at a distance
+    float vr = 1.0 - abs(Dt.b * 2.0 - 1.0);
+    float vein = uVeins > 0.001 ? pow(vr, 12.0) * smoothstep(0.34, 0.62, cloudF) * env * lod * uVeins : 0.0;
+
+    // dark dust lanes: absorb, never emit
+    float dust = smoothstep(0.60, 0.80, B.b) * env * uDust;
+
+    // soft self-shadowing toward the tunnel axis (where the light is)
+    float lit = 1.0;
+    if (uShadow > 0.5 && dens > 0.003){
+      vec2 inward = -normalize(tfs + 1e-4) * (0.38 / fs);
+      vec4 S = N(Qw + noiseSpace(inward, uXY, 0.0) + uD0, lodB + 0.5);
+      float sh = smoothstep(thrE, thrE + kneeE, mix(S.r, S.a, 0.42));
+      lit = exp(-sh * env * uDensity * 2.4);
+    }
+
+    // colour: palette zones, radial hue drift, warm luminous cores
+    float rn = r / max(R, 1e-3);
+    // distinct colour regions; the vivid look uses sharper zone borders and
+    // less per-sample hue noise, so each stream keeps one pure colour
+    float zone = smoothstep(mix(0.30, 0.40, uVivid), mix(0.70, 0.60, uVivid), Wn.r);
+    float hue = uHueC + uHueS * (zone - 0.5) * 2.0 + uHueR * (rn - 1.0) + (B.g - 0.5) * mix(0.3, 0.12, uVivid);
+    // planes: a spectral gradient across each sheet's thickness, and a
+    // different hue family on each of the two sheets
+    hue += uPlanar * (uSpectrum * clamp((abs(yp) - gap) / (W * 1.4), -1.0, 1.0) * 0.45 + uSideHue * sign(yp));
+    hue = vividHue(hue, zone, uHueC);
+    vec3 c = palette(hue);
+    float coreMix = smoothstep(0.55, 1.0, soft * cloudF * 1.35) * uCoreGold;
+    c = mix(c, mix(vec3(1.0, 0.80, 0.56), vec3(1.0, 0.93, 0.86), uVivid), coreMix * mix(0.55, 0.7, uVivid));   // vivid: white-hot cores
+    vec3 cw = palette(uHueC - 0.25 + Dt.b * 0.5);         // wisps: cooler, iridescent
+
+    float fogT = 1.0 - exp(-t * uFog);
+    // silver lining: thin, lit gas at cloud edges glows brighter than the
+    // buried interior -- luminous rims without hard edges
+    float rimG = lit * (1.0 - soft) * soft * 4.0;
+    vec3 hot = mix(palette(hue + 0.08), vec3(1.0), 0.35);  // veins burn hotter than their stream
+    vec3 emis = c * dens * (0.2 + 0.8 * lit + 0.9 * rimG) * (1.0 + 0.8 * coreMix) + cw * wisp * 1.6 + hot * vein * 3.0;
+    emis = mix(emis, farTint * (dens + wisp) * 0.6, fogT * mix(0.65, 0.35, uVivid));
+
+    // in-scattering from the far central light
+    float ld2 = r * r + (LIGHT_DEPTH - d) * (LIGHT_DEPTH - d);
+    emis += uLightCol * (dens + wisp * 0.5) * uLight * (0.3 + 0.7 * lit) * 22.0 / (1.0 + ld2 * 0.02);
+
+    // the tunnel dissolves into the distance instead of ending as a visible ring
+    float farK = smoothstep(FAR, FAR * 0.4, t);
+    col += T * emis * dt * uGlow * (1.0 + 0.35 * uPulse) * exp(-t * uFog * 0.5) * farK;
+    // vivid: the front layer occludes more, so colours stay pure instead of averaging to grey
+    T   *= exp(-(dens * mix(1.05, 1.7, uVivid) + wisp * 0.15 + dust * 0.9) * dt);
+    if (T < 0.02) break;
+  }
+
+  if (!(dot(col, vec3(1.0)) + T < 65000.0)) { col = vec3(0.0); T = 1.0; }   // NaN/Inf firewall
+  fragColor = vec4(col * uOut, T);
+}
+`,
+ACCUM_F:String.raw`uniform sampler2D uCur;
+uniform sampler2D uPrev;
+uniform vec2  uRes;
+uniform float uHist;
+uniform float uApproach;  // how far the gas came toward the camera since last frame
+uniform float uShellR;    // tunnel shell radius (analytic depth estimate)
+uniform float uDRot;
+uniform float uLoose;     // 0..1 at high speed: relax the clamp -> exponential shutter (motion blur)
+uniform float uTent;      // how much of the tent prefilter new samples get (soft look: more)
+uniform vec4  uCamCur;   // roll, focal, look.xy
+uniform vec4  uCamPrev;
+in vec2 vUv;
+vec2 rotA(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c * v.x - s * v.y, s * v.x + c * v.y); }
+out vec4 fragColor;
+void main(){
+  // 3x3 neighbourhood of the new (jittered) frame
+  vec2 px = 1.0 / uRes;
+  vec4 c0 = texture(uCur, vUv);
+  vec4 e1 = texture(uCur, vUv + vec2(px.x, 0.0));
+  vec4 e2 = texture(uCur, vUv - vec2(px.x, 0.0));
+  vec4 e3 = texture(uCur, vUv + vec2(0.0, px.y));
+  vec4 e4 = texture(uCur, vUv - vec2(0.0, px.y));
+  vec4 k1 = texture(uCur, vUv + px);
+  vec4 k2 = texture(uCur, vUv - px);
+  vec4 k3 = texture(uCur, vUv + vec2(px.x, -px.y));
+  vec4 k4 = texture(uCur, vUv + vec2(-px.x, px.y));
+  // history is clamped to the raw min/max box (keeps detail, stops ghosts)...
+  vec4 lo = min(min(min(c0, e1), min(e2, e3)), min(min(e4, k1), min(k2, min(k3, k4))));
+  vec4 hi = max(max(max(c0, e1), max(e2, e3)), max(max(e4, k1), max(k2, max(k3, k4))));
+  vec4 ext = (hi - lo) * uLoose * 1.5;
+  lo -= ext; hi += ext;
+  // ...while new samples enter through a 1-2-1 tent, which cancels the
+  // 2-pixel jitter pattern exactly
+  vec4 cur = mix(c0, (c0 * 4.0 + (e1 + e2 + e3 + e4) * 2.0 + (k1 + k2 + k3 + k4)) / 16.0, uTent);
+
+  float m = 0.5 * min(uRes.x, uRes.y);
+  vec2 p = (vUv - 0.5) * uRes / m;
+  vec2 u = rotA(p, -uCamCur.x) / uCamCur.y + uCamCur.zw;
+  // per-pixel depth: a ray at angle |u| from the axis meets the gas shell at
+  // about R / |u|, so edge pixels (near walls) reproject with strong parallax
+  // and centre pixels (far gas) barely move
+  float dEst = clamp(uShellR / max(length(u), 0.04), 0.8, 60.0);
+  float zoom = clamp(dEst / max(dEst + uApproach, 0.2), 0.6, 1.4);
+  vec2 up = rotA(u, -uDRot) * zoom;
+  vec2 pp = rotA((up - uCamPrev.zw) * uCamPrev.y, uCamPrev.x);
+  vec2 puv = 0.5 + pp * m / uRes;
+
+  vec4 prev = clamp(texture(uPrev, puv), lo, hi);
+  float inside = step(0.0, puv.x) * step(puv.x, 1.0) * step(0.0, puv.y) * step(puv.y, 1.0);
+  fragColor = mix(cur, prev, uHist * inside);
+}
+`,
+PARTICLE_V:String.raw`layout(location = 0) in vec3 position;
+layout(location = 1) in vec4 aA;        // theta, radius, z0, rand
+layout(location = 2) in vec4 aB;        // size, brightness, speedMul, hue
+
+uniform sampler3D uNoise;
+uniform float uLen;        // depth window of this layer
+uniform float uTravelMod;  // camera travel, wrapped to a whole multiple of the window
+uniform float uFlowMod;    // inflow travel (vortex), wrapped to the window
+uniform float uCamTrail;   // camera travel during the shutter
+uniform float uFlowTrail;  // inflow travel during the shutter
+uniform float uRotTrail;   // rotational flow during the shutter
+uniform vec2  uRes;
+uniform float uTime;       // wrapped to 600 s (all twinkle rates are harmonics)
+uniform float uAmount;     // phase-driven layer intensity
+uniform float uHigh;
+uniform float uHighGain;
+uniform float uMaxPx;
+uniform float uCentre;
+uniform float uCoreDark;  // singularity: clear the dark heart of the vortex
+uniform float uFarFade;   // fraction of the window where the far fade begins
+uniform float uAperture;   // depth of field strength
+uniform float uFocus;      // focus distance
+uniform float uMinCoc;     // motes: always a little out of focus
+uniform float uGasGlitter;
+uniform float uColorMode;  // 0 stars, 1 gas palette, 2 warp palette
+uniform float uSizeMul;    // sprite size multiplier (look-driven)
+uniform float uHueC, uHueS, uXY, uFlowZ;
+uniform vec3  uD0;
+
+out vec3  vColor;
+out vec2  vLocal;      // DOT: (along px from centre of capsule, across px); STREAK: (s, side)
+out vec3  vShape;      // DOT: (half length px, radius px, bokeh 0..1)
+
+vec3 camPoint(float d, float theta, float rad){ return tunnelToCam(theta, rad, d); }
+
+void main(){
+  float rnd = aA.w;
+  float speedMul = aB.z;
+  float d = mod(aA.z - uTravelMod * speedMul + uFlowMod, uLen) + 0.05;
+
+  // organic variation: slow angular drift and radial breathing (harmonic rates)
+  float k1 = floor(4.0 + 9.0 * rnd), k2 = floor(9.0 + 21.0 * fract(rnd * 7.31));
+  float theta = aA.x + 0.30 * sin(uTime * k1 * (TAU / 600.0) + aA.z);
+  float rad   = aA.y * (1.0 + 0.10 * sin(uTime * k2 * (TAU / 600.0) + aA.x * 3.0));
+
+  float trailD = uCamTrail * speedMul - uFlowTrail;     // signed: inflow reverses trails
+  float halfMin = 0.5 * min(uRes.x, uRes.y);
+
+  // fade in at the far end, out before reaching the lens
+  // far fade, and a near fade wide enough that a particle wrapping around the
+  // depth window enters invisibly: when gas flows away from the camera
+  // (vortex inflow) particles wrap from the far end to the lens, and a narrow
+  // fade let them pop in for a frame
+  float fade = smoothstep(uLen, uLen * uFarFade, d) * smoothstep(0.08, 0.9, d);
+
+  // colour
+  vec3 col;
+  if (uColorMode < 0.5){
+    vec3 cool = vec3(0.70, 0.82, 1.00), warm = vec3(1.00, 0.86, 0.66);
+    col = mix(cool, warm, smoothstep(0.55, 0.95, aB.w));
+    col = mix(col, palette(aB.w * 2.0) * 1.2 + 0.15, 0.55 * uVivid * step(0.35, fract(rnd * 3.1)));   // vivid: coloured specks
+  } else if (uColorMode < 1.5){
+    col = palette(vividHue(uHueC + (aB.w - 0.5) * 2.0 * uHueS, step(0.55, fract(rnd * 7.7)), uHueC));
+    col = mix(col, vec3(1.0, 0.92, 0.82), (0.18 + 0.3 * step(0.86, fract(rnd * 13.7))) * mix(1.0, 0.3, uVivid));
+  } else {
+    col = mix(palette(0.05 + aB.w * mix(0.35, 1.0, uVivid)), vec3(0.92, 0.95, 1.0), (0.35 + 0.4 * step(0.7, fract(rnd * 5.3))) * mix(1.0, 0.45, uVivid));
+  }
+
+  // smooth twinkle; highs add a gentle shimmer to a subset (no strobing)
+  float k3 = floor(20.0 + 60.0 * fract(rnd * 3.7));
+  float tw = 0.5 + 0.5 * sin(uTime * k3 * (TAU / 600.0) + rnd * 91.0);
+  float spark = (0.78 + 0.22 * tw) * (1.0 + uHigh * uHighGain * step(0.7, rnd) * tw);
+
+  // concentrate glitter inside the gas (same field the raymarcher uses)
+  float gasBoost = 1.0;
+  if (uGasGlitter > 0.0){
+    vec3 Q = noiseSpace(vec2(cos(theta), sin(theta)) * rad, uXY, uCamZ + d + uFlowZ);
+    vec4 B = texture(uNoise, Q + uD0);
+    gasBoost = mix(1.0, 0.25 + 1.9 * smoothstep(0.40, 0.70, mix(B.r, B.a, 0.42)), uGasGlitter);
+  }
+
+  vec3 Hc = camPoint(d, theta, rad);
+  vec2 H = projectCam(Hc) * halfMin;
+  vec2 centre = rotA(-uLook * uFocal, uRoll) * halfMin;   // vanishing point on screen
+  float rs = length(H - centre) / halfMin;
+  float centreK = mix(uCentre, 1.0, smoothstep(0.03, mix(0.36, 0.5, uVivid), rs)) * (1.0 - uCoreDark * exp(-rs * rs / 0.012));
+
+  float basePx = aB.x * uSizeMul * uFocal * halfMin / d;
+  float bright = aB.y * uAmount * fade * spark * gasBoost * centreK;
+
+#if SEGS == 1
+  // ---------------- DOT: capsule sprite with depth of field
+  // trail tail bounded at 70 % of the head depth: when gas flows away faster
+  // than the camera (vortex), trails point toward the lens and an unbounded
+  // tail would project as a frame-wide streak for one frame
+  vec3 Tc = camPoint(max(d + trailD, d * 0.7), theta - uRotTrail, rad);
+  vec2 Tl = projectCam(Tc) * halfMin;
+
+  // circle of confusion, capped (cocRadius in shaders/common.js): a
+  // defocused disc never exceeds 2 x uBokehCap of the short side in diameter,
+  // whatever the resolution, tier or phase aperture
+  float r0 = 0.5 * basePx;
+  float coc = cocRadius(d, uAperture, uFocus, halfMin, uMinCoc);
+  float radius = clamp(max(r0, coc), 0.85, max(0.85, uMaxPx * uBokehSize));
+  float bokeh = smoothstep(1.5, 5.0, radius) * step(r0 * 1.3, radius);
+  // energy: a point spread over a larger disc gets dimmer; distant defocused
+  // dust keeps a small visible floor
+  float energy = clamp((r0 * r0 + 0.06) / (radius * radius), 0.0, 1.0);
+  energy = mix(energy, max(energy, 0.08), bokeh);
+  // smooth near-plane fade + foreground opacity, for defocused sprites only:
+  // discs dissolve before they reach the lens instead of looming
+  float nearK = smoothstep(uBokehNear.x, uBokehNear.y, d);
+  energy *= mix(1.0, nearK * uBokehOpacity, bokeh);
+
+  vec2 dir = H - Tl;
+  float len = length(dir);
+  vec2 dn = len > 1e-3 ? dir / len : vec2(1.0, 0.0);
+  vec2 pn = vec2(-dn.y, dn.x);
+  float halfLen = 0.5 * len;
+  vec2 mid = 0.5 * (H + Tl);
+  float along = position.x * 2.0 - 1.0;       // -1..1
+  float side = position.y;                     // -1..1
+  vec2 s = mid + dn * along * (halfLen + radius) + pn * side * radius;
+  float smear = (2.0 * radius) / (2.0 * radius + len);
+
+  vColor = col * bright * energy * smear;
+  // bloom balance (uBokehCeil = 0.72 x the live bloom threshold):
+  //  * a defocused disc is spread-out light, so its peak stays under the
+  //    threshold and never blooms
+  //  * an in-focus sparkle may glow, but its peak is held just above the
+  //    threshold: a sub-pixel sprite's peak changes as it crosses pixel
+  //    boundaries, and an unbounded peak made its bloom halo flash on and
+  //    off from one frame to the next
+  float peak = max(vColor.r, max(vColor.g, vColor.b));
+  vColor *= min(1.0, uBokehCeil * mix(1.6, 1.0, bokeh) / max(peak, 1e-4));
+  vColor *= uOut;
+  vLocal = vec2(along * (halfLen + radius), side * radius);
+  vShape = vec3(halfLen, radius, bokeh);
+  bool cull = d < 0.06 || fade <= 0.0 || bright * energy < 1e-4;
+#else
+  // ---------------- STREAK: curved multi-segment trail
+  float sv = position.x;                       // 0 head .. 1 tail
+  float h = 1.0 / float(SEGS);
+  float sa = max(sv - h, 0.0), sb = min(sv + h, 1.0);
+  vec3 P  = camPoint(max(d + trailD * sv, d * 0.7), theta - uRotTrail * sv, rad);
+  vec3 Pa = camPoint(max(d + trailD * sa, d * 0.7), theta - uRotTrail * sa, rad);
+  vec3 Pb = camPoint(max(d + trailD * sb, d * 0.7), theta - uRotTrail * sb, rad);
+  vec2 S  = projectCam(P) * halfMin;
+  vec2 tdir = projectCam(Pb) * halfMin - projectCam(Pa) * halfMin;
+  float tl = length(tdir);
+  vec2 dn = tl > 1e-4 ? tdir / tl : vec2(1.0, 0.0);
+  vec2 pn = vec2(-dn.y, dn.x);
+  float wpx = aB.x * uSizeMul * uFocal * halfMin / P.z;
+  float energy = 1.0;
+  if (wpx < 1.3){ energy = wpx / 1.3; wpx = 1.3; }
+  wpx = min(wpx, uMaxPx);
+  vec2 s = S + pn * position.y * wpx * 0.5;
+  // caps: push the first and last vertex outward along the trail
+  s -= dn * wpx * 0.5 * (step(sv, 0.0) - step(1.0, sv));
+
+  float lenPx = length(H - projectCam(camPoint(max(d + trailD, d * 0.7), theta - uRotTrail, rad)) * halfMin);
+  float smear = wpx / (wpx + lenPx * 0.25);
+  vColor = col * bright * energy * (0.3 + 0.7 * smear) * uOut;
+  vLocal = vec2(sv, position.y);
+  vShape = vec3(0.0);
+  bool cull = d < 0.06 || fade <= 0.0 || bright * energy < 1e-4;
+#endif
+
+  gl_Position = cull ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(s / (0.5 * uRes), 0.0, 1.0);
+}
+`,
+PARTICLE_F:String.raw`in vec3 vColor;
+in vec2 vLocal;
+in vec3 vShape;
+out vec4 fragColor;
+void main(){
+#if SEGS == 1
+  float halfLen = vShape.x, radius = vShape.y, bokeh = vShape.z;
+  float dx = max(abs(vLocal.x) - halfLen, 0.0);
+  float dist = length(vec2(dx, vLocal.y)) / radius;        // capsule distance, 1 at the rim
+  float gauss = exp(-dist * dist * 3.2);
+  // bokeh: soft rimless bump (bokehProfile in shaders/common.js)
+  float k = mix(gauss, bokehProfile(dist), bokeh);
+  if (k < 0.004) discard;
+  vec3 o = vColor * k;
+  if (!(dot(o, vec3(1.0)) < 65000.0)) o = vec3(0.0);   // NaN/Inf firewall
+  fragColor = vec4(o, 1.0);
+#else
+  float across = exp(-vLocal.y * vLocal.y * 3.0);
+  float sv = clamp(vLocal.x, 0.0, 1.0);                      // 0 head .. 1 tail
+  float along = pow(1.0 - sv, 1.6) * smoothstep(1.0, 0.75, sv);
+  float head = exp(-sv * sv * 900.0) * 0.6;
+  vec3 o = vColor * across * (along + head);
+  if (!(dot(o, vec3(1.0)) < 65000.0)) o = vec3(0.0);   // NaN/Inf firewall
+  fragColor = vec4(o, 1.0);
+#endif
+}
+`,
+RIBBON_V:String.raw`layout(location = 0) in vec2 aStrip;   // x: s along the ribbon 0..1, y: side -1..1
+layout(location = 1) in vec4 aR0;      // theta0, radius factor, z0, rand
+layout(location = 2) in vec4 aR1;      // length, width, brightness, pitch factor
+
+uniform float uTravelMod;
+uniform float uFlowMod;
+uniform float uWin;
+uniform vec2  uRes;
+uniform float uAmount;    // phase-driven intensity
+uniform float uHelix;     // helical wrap amount
+uniform float uUndulate;  // slow sine undulation amount
+uniform float uEvo;       // evolution clock, wrapped to 600 (rates are harmonics)
+uniform float uFlowPhase; // pulse clock, wrapped to 600 (rates are harmonics)
+uniform float uSegH;
+uniform float uMaxPx;
+uniform float uRadius, uHueC, uHueS;
+uniform float uFar;       // depth where ribbons have faded out (phase-driven)
+uniform float uWidth;     // ribbon width multiplier (phase-driven)
+uniform float uJag;       // electric arcs: jagged multi-frequency kinks along the ribbon (storm)
+
+out vec3  vColor;
+out float vSide;
+out float vCore;
+
+vec3 ribbonPoint(float s, float d0){
+  float L = aR1.x;
+  float rnd = aR0.w;
+  float d = d0 + s * L;
+  float sL = s * L;
+  float theta = aR0.x + uHelix * sL * (0.12 + 0.22 * aR1.w)
+              + uUndulate * 0.35 * sin(sL * (0.21 + 0.17 * rnd) + uEvo * floor(20.0 + 40.0 * rnd) * (TAU / 600.0) + rnd * 11.0);
+  float rad = aR0.y * uRadius * (1.0 + uUndulate * 0.16 * sin(sL * (0.33 + 0.2 * fract(rnd * 3.3)) - uEvo * floor(25.0 + 25.0 * fract(rnd * 3.3)) * (TAU / 600.0) + rnd * 7.0));
+  if (uJag > 0.001){
+    // lightning: three octaves of kinks; their phases crawl slowly (harmonic
+    // rates), so arcs flicker organically without strobing
+    float e = uEvo * (TAU / 600.0);
+    float j = 0.55 * sin(sL * 2.3 + e * floor(40.0 + 30.0 * rnd) + rnd * 13.0)
+            + 0.30 * sin(sL * 6.1 - e * floor(70.0 + 40.0 * rnd) + rnd * 29.0)
+            + 0.15 * sin(sL * 15.7 + e * floor(110.0 + 50.0 * rnd) + rnd * 41.0);
+    theta += uJag * 0.16 * j;
+    rad *= 1.0 + uJag * 0.07 * sin(sL * 9.3 - e * floor(90.0 + 30.0 * rnd) + rnd * 5.0);
+  }
+  return tunnelToCam(theta, rad, max(d, 0.05));
+}
+
+void main(){
+  float s = aStrip.x;
+  float L = aR1.x;
+  float d0 = mod(aR0.z - uTravelMod + uFlowMod, uWin) - L;
+
+  float sa = max(s - uSegH, 0.0), sb = min(s + uSegH, 1.0);
+  vec3 P  = ribbonPoint(s,  d0);
+  vec3 Pa = ribbonPoint(sa, d0);
+  vec3 Pb = ribbonPoint(sb, d0);
+  float dP = d0 + s * L, dA = d0 + sa * L, dB = d0 + sb * L;
+  float nearMin = min(dP, min(dA, dB));
+  float valid = step(0.45, nearMin);
+
+  float halfMin = 0.5 * min(uRes.x, uRes.y);
+  vec2 S  = projectCam(P) * halfMin;
+  vec2 dir = (projectCam(Pb) - projectCam(Pa)) * halfMin;
+  float dl = length(dir);
+  vec2 dn = dl > 1e-5 ? dir / dl : vec2(1.0, 0.0);
+  vec2 perp = vec2(-dn.y, dn.x);
+
+  float wpx = aR1.y * uWidth * mix(1.0, 0.6, uVivid) * uFocal * halfMin / max(P.z, 0.45);   // vivid: thinner, hotter
+  float energy = 1.0;
+  if (wpx < 1.6){ energy = wpx / 1.6; wpx = 1.6; }
+  energy *= min(1.0, uMaxPx / wpx);
+  wpx = min(wpx, uMaxPx);
+  // the strip is 3x the visible width so the gaussian glow can fall off softly
+  vec2 scr = S + perp * aStrip.y * wpx * 1.5 * valid;
+
+  float rnd = aR0.w;
+  float hue = uHueC + (rnd - 0.5) * 2.0 * uHueS + s * 0.22;
+  vec3 c = mix(palette(hue), vec3(0.75, 0.92, 1.0), 0.45 * uJag);   // arcs burn electric white-cyan
+
+  float taper = smoothstep(0.0, 0.16, s) * smoothstep(1.0, 0.84, s);
+  float fadeD = smoothstep(uFar, uFar * 0.6, dP) * smoothstep(0.45, 2.4, nearMin) * valid;
+  float pulse = 0.55 + 0.45 * sin(s * TAU * 1.6 - uFlowPhase * floor(70.0 + 60.0 * rnd) * (TAU / 600.0) + rnd * TAU);
+  float b = aR1.z * uAmount * taper * fadeD * energy * pulse * mix(1.0, 1.2, uVivid);
+
+  vColor = c * b * uOut;
+  vSide = aStrip.y * 1.5;
+  vCore = smoothstep(2.5, 6.0, wpx);
+  gl_Position = vec4(scr / (0.5 * uRes), 0.0, 1.0);
+}
+`,
+RIBBON_F:String.raw`in vec3  vColor;
+in float vSide;
+in float vCore;
+out vec4 fragColor;
+void main(){
+  float x2 = vSide * vSide;
+  float glow = exp(-x2 * 2.2);
+  float core = exp(-x2 * 22.0) * vCore;
+  vec3 col = vColor * (glow + core * 0.8) + vec3(1.0, 0.95, 0.9) * core * dot(vColor, vec3(0.3)) * 0.5;
+  if (!(dot(col, vec3(1.0)) < 65000.0)) col = vec3(0.0);   // NaN/Inf firewall
+  fragColor = vec4(col, 1.0);
+}
+`,
+COMPOSITE_F:String.raw`uniform sampler2D uNeb;
+uniform sampler3D uNoise;
+uniform vec2  uRes;
+uniform vec2  uNebRes;
+uniform vec2  uCenter;     // vanishing point, screen units (half short side)
+uniform float uBlur;
+uniform float uLight;
+uniform vec3  uLightCol;
+uniform float uHaze;
+uniform float uHazeHue;
+uniform float uHazeRot;
+uniform float uHazeZ;
+uniform float uCoreDark;
+uniform float uRing;
+uniform float uGasGain;    // beat gain, applied after the temporal filter so it is never delayed
+uniform float uOut;        // HDR pre-scale (1 on HDR targets)
+uniform float uSharpen;    // vivid look: unsharp mask on the upsampled gas
+in vec2 vUv;
+
+vec3 hazePalette(float t){
+  vec3 a = vec3(0.020, 0.018, 0.080);   // obsidian indigo
+  vec3 b = vec3(0.090, 0.040, 0.170);   // muted violet
+  vec3 c = vec3(0.020, 0.075, 0.140);   // deep teal
+  vec3 d = vec3(0.140, 0.040, 0.090);   // dusky rose
+  t = fract(t);
+  return t < 0.33 ? mix(a, b, t / 0.33) : t < 0.66 ? mix(b, mix(c, d, 0.5), (t - 0.33) / 0.33) : mix(mix(c, d, 0.5), a, (t - 0.66) / 0.34);
+}
+
+out vec4 fragColor;
+void main(){
+  float m = 0.5 * min(uRes.x, uRes.y);
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / m;
+  vec2 cUv = 0.5 + uCenter * m / uRes;          // vanishing point in uv
+  vec4 acc;
+  if (uBlur > 0.0005){
+    vec2 dv = vUv - cUv;
+    acc = vec4(0.0);
+    float ws = 0.0;
+    for (int i = 0; i < 9; i++){
+      float f = float(i) / 8.0;
+      float w = 1.0 - 0.7 * f;
+      acc += texture(uNeb, cUv + dv * (1.0 - uBlur * f)) * w;
+      ws += w;
+    }
+    acc /= ws;
+  } else {
+    // tent-filtered upsample of the low-resolution gas: velvety, no blocks;
+    // the vivid look adds an unsharp mask (centre minus tent) for crisp edges
+    vec2 o = 0.5 / uNebRes;
+    vec4 tent = 0.25 * (texture(uNeb, vUv + vec2(o.x, o.y)) + texture(uNeb, vUv + vec2(-o.x, o.y))
+                + texture(uNeb, vUv + vec2(o.x, -o.y)) + texture(uNeb, vUv - o));
+    if (uSharpen > 0.001){
+      vec4 c = texture(uNeb, vUv);
+      acc = max(c + (c - tent) * uSharpen, 0.0);
+      acc.a = clamp(acc.a, 0.0, 1.0);
+    } else {
+      acc = tent;
+    }
+  }
+  float T = clamp(acc.a, 0.0, 1.0);
+  vec2 q = p - uCenter;
+  float r2 = dot(q, q);
+  float r = sqrt(r2);
+
+  // backdrop at infinity: polar-ish coordinates around the vanishing point
+  vec2 hq = vec2(cos(uHazeRot) * q.x - sin(uHazeRot) * q.y, sin(uHazeRot) * q.x + cos(uHazeRot) * q.y);
+  vec4 h1 = texture(uNoise, vec3(hq * 0.23, uHazeZ));
+  vec4 h2 = texture(uNoise, vec3(hq * 0.61 + 0.37, uHazeZ * 1.7 + 0.5));
+  float hz = smoothstep(0.35, 0.85, h1.r * 0.7 + h2.a * 0.3);
+  vec3 haze = hazePalette(uHazeHue + h1.g * 0.6) * (0.25 + 1.2 * hz) * uHaze * 0.3;
+  haze *= 0.55 + 0.45 * smoothstep(0.0, 1.2, r);        // the axis stays the darkest
+
+  vec3 col = acc.rgb / uOut * uGasGain + haze * T;               // work in true HDR, re-scale at the end
+
+  // distant central light: soft multi-scale glow, only through thin gas
+  float core = exp(-r2 * 70.0) * 0.12 + exp(-r2 * 14.0) * 0.07 + exp(-r * 3.0) * 0.03;
+  col += uLightCol * uLight * core * (0.2 + 0.8 * T);
+
+  // singularity (vortex): dark heart with a faint golden photon ring
+  col *= 1.0 - uCoreDark * exp(-r2 / 0.0045);
+  float ang = atan(q.y, q.x);
+  float arcs = 0.45 + 0.55 * sin(ang * 2.0 + uHazeRot * 3.0) * sin(ang * 3.0 - uHazeRot * 2.0 + 1.3);
+  float rr = (r - 0.08) / 0.03;                       // (no pow on negative bases: NaN)
+  float ring = exp(-rr * rr) * max(arcs, 0.0);
+  col += vec3(1.0, 0.70, 0.40) * ring * uRing * 0.16;
+
+  // NaN/Inf firewall: one bad pixel would otherwise be spread over the whole
+  // frame by the bloom blur
+  if (!(dot(col, vec3(1.0)) < 65000.0)) col = vec3(0.0);
+  fragColor = vec4(col * uOut, 1.0);
+}
+`,
+HIGH_F:String.raw`in vec2 vUv;
+uniform sampler2D tx;
+uniform float uTh, uKnee;
+out vec4 fragColor;
+void main(){
+  vec3 c = texture(tx, vUv).rgb;
+  fragColor = vec4(c * smoothstep(uTh, uTh + uKnee, dot(c, vec3(0.2126, 0.7152, 0.0722))), 1.0);
+}
+`,
+BLUR_F:String.raw`in vec2 vUv;
+uniform sampler2D tx;
+uniform vec2 uDir;       // one texel along the blur axis
+uniform int uN;
+uniform float uW0;
+uniform vec2 uOW[12];    // (offset, weight): each fetch covers two gaussian taps
+out vec4 fragColor;
+void main(){
+  vec3 c = texture(tx, vUv).rgb * uW0;
+  for (int i = 0; i < uN; i++){
+    vec2 o = uDir * uOW[i].x;
+    c += (texture(tx, vUv + o).rgb + texture(tx, vUv - o).rgb) * uOW[i].y;
+  }
+  fragColor = vec4(c, 1.0);
+}
+`,
+COMBINE_F:String.raw`in vec2 vUv;
+uniform sampler2D b0, b1, b2, b3, b4;
+uniform float uStrength, uRadius;
+out vec4 fragColor;
+float k(float f){ return mix(f, 1.2 - f, uRadius); }
+void main(){
+  fragColor = vec4(uStrength * (k(0.55) * texture(b0, vUv).rgb
+    + k(0.70) * vec3(1.0, 0.98, 1.0) * texture(b1, vUv).rgb
+    + k(0.85) * vec3(0.96, 0.95, 1.02) * texture(b2, vUv).rgb
+    + k(1.00) * vec3(0.9, 0.9, 1.05) * texture(b3, vUv).rgb
+    + k(0.90) * vec3(0.84, 0.84, 1.08) * texture(b4, vUv).rgb), 1.0);
+}
+`,
+FINAL_F:String.raw`uniform sampler2D tDiffuse;
+uniform sampler2D tBloom;
+uniform mat3 uHue;             // app theme tint (hue rotation, display space)
+uniform float uExposure, uSat, uVignette, uCA, uIn, uHuePreserve, uContrast, uVibrance;
+uniform vec2 uRes;
+in vec2 vUv;
+
+// Stephen Hill's ACES fit (sRGB -> AP1 -> RRT+ODT -> sRGB)
+vec3 RRTAndODTFit(vec3 v){
+  vec3 a = v * (v + 0.0245786) - 0.000090537;
+  vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+  return a / b;
+}
+vec3 acesFitted(vec3 c){
+  const mat3 IN  = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
+  const mat3 OUT = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
+  return clamp(OUT * RRTAndODTFit(IN * c), 0.0, 1.0);
+}
+vec3 toSRGB(vec3 c){
+  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+out vec4 fragColor;
+void main(){
+  vec2 d = vUv - 0.5;
+  vec2 asp = uRes / min(uRes.x, uRes.y);
+  float r = length(d * asp);
+  vec3 c;
+  c.r = texture(tDiffuse, 0.5 + d * (1.0 + uCA * r)).r;
+  c.g = texture(tDiffuse, vUv).g;
+  c.b = texture(tDiffuse, 0.5 + d * (1.0 - uCA * r)).b;
+  c += texture(tBloom, vUv).rgb;
+  c = max(c * uIn * uExposure, 0.0);
+
+  // gentle filmic: blend per-channel ACES with a hue-preserving version
+  vec3 a = acesFitted(c);
+  float L = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float La = acesFitted(vec3(L)).g;
+  vec3 b = c * (La / max(L, 1e-5));
+  b = b / max(1.0, max(b.r, max(b.g, b.b)));
+  c = mix(a, b, uHuePreserve);
+
+  // split tone: indigo shadows, faintly warm highlights
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c += vec3(0.004, 0.003, 0.016) * (1.0 - smoothstep(0.0, 0.25, l));
+  c *= mix(vec3(1.0), vec3(1.02, 1.0, 0.97), smoothstep(0.45, 0.9, l));
+  c = max(mix(vec3(l), c, uSat), 0.0);
+  // vibrance: lift saturation most where colour is still muted
+  float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+  float satNow = (mx - mn) / max(mx, 1e-4);
+  c = max(mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, 1.0 + uVibrance * (1.0 - satNow)), 0.0);
+  c *= mix(1.0, smoothstep(1.55, 0.2, r), uVignette);
+  c = toSRGB(clamp(c, 0.0, 1.0));
+  c = mix(c, c * c * (3.0 - 2.0 * c), uContrast);   // S-curve in display space
+  c = clamp(uHue * c, 0.0, 1.0);
+  c += (ign(gl_FragCoord.xy) - 0.5) / 255.0;   // static dither: no banding, no flicker
+  fragColor = vec4(c, 1.0);
+}
+`
+};
+const DEF={"speed": 3.0, "inflow": 0.0, "focal": 1.0, "radius": 2.6, "shell": 1.4, "density": 1.0, "thr": 0.5, "knee": 0.32, "xy": 0.2, "warp": 0.55, "detail": 1.0, "wisp": 0.5, "dust": 0.45, "band": 0.0, "twist": 0.012, "spin": 0.03, "shear": 0.0, "funnel": 0.0, "funnelLen": 10.0, "curve": 0.7, "lookFollow": 0.4, "wander": 0.05, "roll": 0.12, "breath": 0.12, "hueC": 0.45, "hueS": 0.4, "hueR": 0.0, "coreGold": 0.4, "fog": 0.025, "glow": 4.4, "near": 2.0, "light": 0.35, "coreDark": 0.0, "ring": 0.0, "blur": 0.0, "stars": 0.8, "glitter": 0.8, "motes": 0.5, "streaks": 0.1, "trail": 1.0, "aperture": 0.06, "focus": 6.0, "ribbons": 0.25, "helix": 0.15, "undulate": 1.0, "ribbonFar": 30.0, "ribbonWidth": 1.0, "haze": 0.7, "hazeHue": 0.0, "exposure": 1.45, "bloom": 0.42, "sat": 1.06, "evoRate": 0.6, "veins": 0.6, "planar": 0.0, "gap": 0.0, "planeAngle": 0.0, "planeOffset": 0.0, "spectrum": 0.0, "sideHue": 0.0, "jag": 0.0};
+const PHASES=[
+{"id": "drift", "w": 1.25, "hold": [16.0, 26.0], "hot": false, "p": {"speed": 2.2, "inflow": 0.0, "focal": 0.95, "radius": 2.6, "shell": 1.7, "density": 1.12, "thr": 0.57, "knee": 0.24, "xy": 0.17, "warp": 0.7, "detail": 1.0, "wisp": 0.55, "dust": 0.55, "band": 0.0, "twist": 0.008, "spin": 0.025, "shear": 0.0, "funnel": 0.0, "funnelLen": 10.0, "curve": 0.7, "lookFollow": 0.35, "wander": 0.07, "roll": 0.16, "breath": 0.22, "hueC": 0.48, "hueS": 0.42, "hueR": 0.0, "coreGold": 0.45, "fog": 0.022, "glow": 5.5, "near": 3.5, "light": 0.35, "coreDark": 0.0, "ring": 0.0, "blur": 0.0, "stars": 0.7, "glitter": 0.75, "motes": 0.6, "streaks": 0.04, "trail": 0.6, "aperture": 0.07, "focus": 5.0, "ribbons": 0.22, "helix": 0.1, "undulate": 1.0, "ribbonFar": 30.0, "ribbonWidth": 1.0, "haze": 0.8, "hazeHue": 0.05, "exposure": 1.45, "bloom": 0.42, "sat": 1.06, "evoRate": 0.7, "veins": 0.55, "planar": 0.0, "gap": 0.0, "planeAngle": 0.0, "planeOffset": 0.0, "spectrum": 0.0, "sideHue": 0.0, "jag": 0.0}},
+{"id": "warp", "w": 1.0, "hold": [10.0, 16.0], "hot": true, "p": {"speed": 13.0, "inflow": 0.0, "focal": 0.82, "radius": 3.4, "shell": 1.3, "density": 0.8, "thr": 0.54, "knee": 0.26, "xy": 0.34, "warp": 0.4, "detail": 1.0, "wisp": 0.25, "dust": 0.25, "band": 0.0, "twist": 0.004, "spin": 0.0, "shear": 0.0, "funnel": 0.0, "funnelLen": 10.0, "curve": 0.55, "lookFollow": 0.6, "wander": 0.025, "roll": 0.08, "breath": 0.05, "hueC": 0.15, "hueS": 0.3, "hueR": 0.0, "coreGold": 0.25, "fog": 0.03, "glow": 6.0, "near": 3.2, "light": 0.75, "coreDark": 0.0, "ring": 0.0, "blur": 0.03, "stars": 1.0, "glitter": 0.5, "motes": 0.2, "streaks": 1.0, "trail": 1.0, "aperture": 0.03, "focus": 6.0, "ribbons": 0.0, "helix": 0.15, "undulate": 1.0, "ribbonFar": 30.0, "ribbonWidth": 1.0, "haze": 0.45, "hazeHue": 0.0, "exposure": 1.35, "bloom": 0.5, "sat": 1.06, "evoRate": 0.4, "veins": 0.5, "planar": 0.0, "gap": 0.0, "planeAngle": 0.0, "planeOffset": 0.0, "spectrum": 0.0, "sideHue": 0.0, "jag": 0.0}},
+{"id": "corridor", "w": 1.0, "hold": [12.0, 20.0], "hot": true, "p": {"speed": 7.5, "inflow": 0.0, "focal": 0.92, "radius": 2.0, "shell": 0.95, "density": 0.95, "thr": 0.54, "knee": 0.26, "xy": 0.24, "warp": 0.85, "detail": 1.0, "wisp": 0.45, "dust": 0.4, "band": 1.0, "twist": 0.022, "spin": 0.06, "shear": 0.0, "funnel": 0.0, "funnelLen": 10.0, "curve": 1.7, "lookFollow": 0.75, "wander": 0.03, "roll": 0.22, "breath": 0.08, "hueC": 0.58, "hueS": 0.5, "hueR": 0.0, "coreGold": 0.5, "fog": 0.025, "glow": 4.4, "near": 2.2, "light": 0.5, "coreDark": 0.0, "ring": 0.0, "blur": 0.0, "stars": 0.8, "glitter": 0.7, "motes": 0.5, "streaks": 0.3, "trail": 0.8, "aperture": 0.06, "focus": 6.0, "ribbons": 1.35, "helix": 0.55, "undulate": 0.7, "ribbonFar": 12.0, "ribbonWidth": 2.8, "haze": 0.5, "hazeHue": 0.35, "exposure": 1.45, "bloom": 0.5, "sat": 1.06, "evoRate": 0.8, "veins": 1.0, "planar": 0.0, "gap": 0.0, "planeAngle": 0.0, "planeOffset": 0.0, "spectrum": 0.0, "sideHue": 0.0, "jag": 0.0}},
+{"id": "vortex", "w": 0.9, "hold": [12.0, 18.0], "hot": true, "p": {"speed": 2.6, "inflow": 3.2, "focal": 1.02, "radius": 2.5, "shell": 1.4, "density": 1.1, "thr": 0.53, "knee": 0.26, "xy": 0.26, "warp": 0.55, "detail": 1.0, "wisp": 0.75, "dust": 0.5, "band": 0.0, "twist": 0.05, "spin": 0.32, "shear": 2.4, "funnel": 1.0, "funnelLen": 9.0, "curve": 0.15, "lookFollow": 0.2, "wander": 0.015, "roll": 0.05, "breath": 0.1, "hueC": 0.62, "hueS": 0.32, "hueR": 0.55, "coreGold": 0.6, "fog": 0.025, "glow": 4.4, "near": 3.5, "light": 0.12, "coreDark": 0.85, "ring": 0.6, "blur": 0.0, "stars": 0.8, "glitter": 1.0, "motes": 0.4, "streaks": 0.25, "trail": 0.7, "aperture": 0.06, "focus": 6.0, "ribbons": 0.7, "helix": 0.6, "undulate": 0.5, "ribbonFar": 40.0, "ribbonWidth": 1.3, "haze": 0.55, "hazeHue": 0.6, "exposure": 1.45, "bloom": 0.48, "sat": 1.06, "evoRate": 0.6, "veins": 0.8, "planar": 0.0, "gap": 0.0, "planeAngle": 0.0, "planeOffset": 0.0, "spectrum": 0.0, "sideHue": 0.0, "jag": 0.0}},
+{"id": "exhale", "w": 0.8, "hold": [10.0, 16.0], "hot": false, "p": {"speed": 0.9, "inflow": 0.0, "focal": 1.0, "radius": 3.2, "shell": 1.6, "density": 0.6, "thr": 0.53, "knee": 0.3, "xy": 0.16, "warp": 0.6, "detail": 1.0, "wisp": 0.15, "dust": 0.3, "band": 0.0, "twist": 0.006, "spin": 0.012, "shear": 0.0, "funnel": 0.0, "funnelLen": 10.0, "curve": 0.4, "lookFollow": 0.2, "wander": 0.09, "roll": 0.1, "breath": 0.3, "hueC": 0.35, "hueS": 0.3, "hueR": 0.0, "coreGold": 0.3, "fog": 0.025, "glow": 4.4, "near": 6.0, "light": 0.2, "coreDark": 0.0, "ring": 0.0, "blur": 0.0, "stars": 1.0, "glitter": 1.0, "motes": 0.85, "streaks": 0.0, "trail": 0.4, "aperture": 0.09, "focus": 4.0, "ribbons": 0.0, "helix": 0.15, "undulate": 1.0, "ribbonFar": 30.0, "ribbonWidth": 1.0, "haze": 1.5, "hazeHue": 0.8, "exposure": 1.8, "bloom": 0.4, "sat": 1.06, "evoRate": 0.35, "veins": 0.15, "planar": 0.0, "gap": 0.0, "planeAngle": 0.0, "planeOffset": 0.0, "spectrum": 0.0, "sideHue": 0.0, "jag": 0.0}},
+{"id": "plane", "w": 0.9, "hold": [11.0, 18.0], "hot": true, "p": {"speed": 7.0, "inflow": 0.0, "focal": 0.95, "radius": 2.4, "shell": 0.32, "density": 1.6, "thr": 0.5, "knee": 0.26, "xy": 0.3, "warp": 0.6, "detail": 1.0, "wisp": 0.6, "dust": 0.3, "band": 0.0, "twist": 0.0, "spin": 0.015, "shear": 0.0, "funnel": 0.0, "funnelLen": 10.0, "curve": 0.3, "lookFollow": 0.3, "wander": 0.02, "roll": 0.05, "breath": 0.08, "hueC": 0.42, "hueS": 0.35, "hueR": 0.0, "coreGold": 0.55, "fog": 0.025, "glow": 4.4, "near": 4.0, "light": 0.2, "coreDark": 0.0, "ring": 0.0, "blur": 0.0, "stars": 1.0, "glitter": 1.2, "motes": 0.3, "streaks": 0.8, "trail": 1.0, "aperture": 0.04, "focus": 6.0, "ribbons": 0.25, "helix": 0.05, "undulate": 0.5, "ribbonFar": 30.0, "ribbonWidth": 1.0, "haze": 0.5, "hazeHue": 0.4, "exposure": 1.45, "bloom": 0.5, "sat": 1.06, "evoRate": 0.5, "veins": 0.7, "planar": 1.0, "gap": 0.0, "planeAngle": 0.62, "planeOffset": 0.0, "spectrum": 1.0, "sideHue": 0.0, "jag": 0.0}},
+{"id": "twin", "w": 0.9, "hold": [11.0, 18.0], "hot": true, "p": {"speed": 7.0, "inflow": 0.0, "focal": 0.9, "radius": 2.4, "shell": 0.85, "density": 1.15, "thr": 0.53, "knee": 0.26, "xy": 0.3, "warp": 0.7, "detail": 1.0, "wisp": 0.5, "dust": 0.3, "band": 0.0, "twist": 0.0, "spin": 0.02, "shear": 0.0, "funnel": 0.0, "funnelLen": 10.0, "curve": 0.5, "lookFollow": 0.4, "wander": 0.02, "roll": 0.06, "breath": 0.08, "hueC": 0.35, "hueS": 0.3, "hueR": 0.0, "coreGold": 0.5, "fog": 0.025, "glow": 4.4, "near": 3.8, "light": 0.25, "coreDark": 0.0, "ring": 0.0, "blur": 0.0, "stars": 1.0, "glitter": 1.0, "motes": 0.3, "streaks": 0.9, "trail": 1.0, "aperture": 0.04, "focus": 6.0, "ribbons": 0.0, "helix": 0.15, "undulate": 1.0, "ribbonFar": 30.0, "ribbonWidth": 1.0, "haze": 0.45, "hazeHue": 0.2, "exposure": 1.45, "bloom": 0.5, "sat": 1.06, "evoRate": 0.5, "veins": 0.6, "planar": 1.0, "gap": 2.1, "planeAngle": 0.25, "planeOffset": 0.0, "spectrum": 0.5, "sideHue": 0.42, "jag": 0.0}},
+{"id": "storm", "w": 0.8, "hold": [10.0, 16.0], "hot": true, "p": {"speed": 6.0, "inflow": 0.0, "focal": 0.95, "radius": 2.2, "shell": 1.1, "density": 0.45, "thr": 0.6, "knee": 0.24, "xy": 0.28, "warp": 0.9, "detail": 1.0, "wisp": 0.9, "dust": 0.4, "band": 0.0, "twist": 0.015, "spin": 0.05, "shear": 0.0, "funnel": 0.0, "funnelLen": 10.0, "curve": 0.8, "lookFollow": 0.5, "wander": 0.03, "roll": 0.12, "breath": 0.1, "hueC": 0.12, "hueS": 0.6, "hueR": 0.0, "coreGold": 0.5, "fog": 0.025, "glow": 4.5, "near": 2.0, "light": 0.25, "coreDark": 0.0, "ring": 0.0, "blur": 0.0, "stars": 0.8, "glitter": 0.9, "motes": 0.3, "streaks": 0.5, "trail": 0.9, "aperture": 0.06, "focus": 6.0, "ribbons": 1.1, "helix": 0.3, "undulate": 1.0, "ribbonFar": 24.0, "ribbonWidth": 0.7, "haze": 0.4, "hazeHue": 0.3, "exposure": 1.45, "bloom": 0.55, "sat": 1.06, "evoRate": 1.0, "veins": 2.2, "planar": 0.0, "gap": 0.0, "planeAngle": 0.0, "planeOffset": 0.0, "spectrum": 0.0, "sideHue": 0.0, "jag": 1.0}},
+{"id": "ink", "w": 0.9, "hold": [12.0, 20.0], "hot": false, "p": {"speed": 1.6, "inflow": 0.0, "focal": 1.0, "radius": 1.9, "shell": 1.8, "density": 1.0, "thr": 0.62, "knee": 0.24, "xy": 0.12, "warp": 1.5, "detail": 1.2, "wisp": 0.4, "dust": 0.6, "band": 0.0, "twist": 0.01, "spin": 0.04, "shear": 0.0, "funnel": 0.0, "funnelLen": 10.0, "curve": 0.5, "lookFollow": 0.3, "wander": 0.06, "roll": 0.15, "breath": 0.2, "hueC": 0.6, "hueS": 0.45, "hueR": 0.0, "coreGold": 0.55, "fog": 0.025, "glow": 2.6, "near": 1.2, "light": 0.15, "coreDark": 0.0, "ring": 0.0, "blur": 0.0, "stars": 0.6, "glitter": 0.4, "motes": 0.4, "streaks": 0.1, "trail": 0.6, "aperture": 0.06, "focus": 6.0, "ribbons": 0.2, "helix": 0.1, "undulate": 1.0, "ribbonFar": 30.0, "ribbonWidth": 1.0, "haze": 0.6, "hazeHue": 0.7, "exposure": 1.45, "bloom": 0.45, "sat": 1.06, "evoRate": 1.4, "veins": 0.3, "planar": 0.0, "gap": 0.0, "planeAngle": 0.0, "planeOffset": 0.0, "spectrum": 0.0, "sideHue": 0.0, "jag": 0.0}}
+];
+const WANDER=[["speed", 0.12, true], ["density", 0.1, true], ["hueC", 0.07, false], ["twist", 0.15, true], ["spin", 0.2, true], ["curve", 0.15, true], ["light", 0.15, true], ["xy", 0.07, true], ["warp", 0.15, true], ["hazeHue", 0.1, false], ["helix", 0.15, true]];
+const $=i=>document.getElementById(i),TAU=6.2831853,{sin,cos,exp,min,max,floor,abs,PI}=Math,R=Math.random;
+const clamp=(x,a,b)=>min(b,max(a,x)),wrap=(x,p)=>x-floor(x/p)*p,fr=x=>x-floor(x);
+const hash1=i=>{let h=Math.imul(i,374761393);h=Math.imul(h^(h>>>13),1274126177);h^=h>>>16;return(h>>>0)/4294967295*2-1};
+const vnoise=x=>{const i=floor(x),f=x-i,u=f*f*f*(f*(f*6-15)+10);return hash1(i)*(1-u)+hash1(i+1)*u};
+
+// ---- scene director
+const KEYS=Object.keys(DEF);
+const D={cur:0,next:-1,t:0,dur:1,hold:20,locked:-1,time:0,hist:[0],from:null,mix:{...PHASES[0].p},P:{},
+ pick(e){e=clamp(e,0,1);const w=PHASES.map((p,i)=>{if(i===D.cur)return 0;let x=p.w*Math.pow(.4,D.hist.slice(-3).filter(h=>h===i).length);if(p.id==='exhale')x*=PHASES[D.cur].hot?1.6:.5;return x*(p.hot?.6+.9*e:1.3-.7*e)});let r=R()*w.reduce((a,b)=>a+b);for(let i=0;i<w.length;i++){r-=w[i];if(r<=0&&w[i]>0)return i}return(D.cur+1)%PHASES.length},
+ go(i){if(i===(D.next>=0?D.next:D.cur))return;D.from={...D.mix};D.next=i;D.t=0;D.dur=4+R()*4},
+ lock(id){const i=PHASES.findIndex(p=>p.id===id);if(i===D.locked)return;D.locked=i;if(i>=0)D.go(i);else if(D.next<0)D.hold=min(D.hold,4+R()*4)},
+ update(dt,e){D.time+=dt;if(D.next>=0){D.t+=dt;const t=min(1,D.t/D.dur),q=t*t*t*(t*(t*6-15)+10),to=PHASES[D.next].p;for(const k of KEYS)D.mix[k]=D.from[k]+(to[k]-D.from[k])*q;if(t>=1){D.cur=D.next;D.next=-1;D.hist.push(D.cur);if(D.hist.length>8)D.hist.shift();const h=PHASES[D.cur].hold;D.hold=h[0]+R()*(h[1]-h[0])}}
+  else if(D.locked<0){D.hold-=dt;if(D.hold<=0)D.go(D.pick(e))}
+  Object.assign(D.P,D.mix);WANDER.forEach(([k,a,m],j)=>{const n=vnoise(D.time*.045+j*17.3)*.7+vnoise(D.time*.11+j*5.1)*.3;if(m)D.P[k]*=1+a*n;else D.P[k]+=a*n})}};
+
+// ---- sound: 30 bands like the app's analyzer, then the beat follower
+const A={bass:0,mid:0,high:0,beat:0,snap:0,presence:0,energy:0,t:97.13};
+const band=(lo,hi,at,re)=>({lo,hi,at,re,env:0,peak:.5,slow:0,h:0,
+ level(raw,live,dt){let s=0;if(live)for(let i=lo;i<=hi;i++)s+=raw[i];s/=hi-lo+1;this.peak=max(s,.25,this.peak*exp(-dt*.22));const v=Math.pow(s/this.peak,1.35);this.env+=(v-this.env)*(1-exp(-dt/(v>this.env?at:re)))},
+ hit(dt){this.slow+=(this.env-this.slow)*(1-exp(-dt/.32));const o=clamp((this.env-this.slow-.05)*2.8,0,1);this.h=o>this.h?this.h+(o-this.h)*(1-exp(-dt/.012)):this.h*exp(-dt/.17);return this.h}});
+const Bb=band(0,2,.012,.17),Bm=band(6,20,.025,.22),Bh=band(23,29,.01,.13);
+const listen=(raw,live,dt)=>{A.presence+=((live?1:0)-A.presence)*(1-exp(-dt/(live?.12:.8)));for(const b of[Bb,Bm,Bh])b.level(raw,live,dt);const hb=Bb.hit(dt),hh=Bh.hit(dt);A.t+=dt;const t=A.t,mix=(o,s)=>o+(min(1.5,s)-o)*A.presence;
+ A.bass=mix(.3+.2*vnoise(t*.085)+.07*vnoise(t*.31+11),Bb.env);A.mid=mix(.34+.2*vnoise(t*.061+31)+.06*vnoise(t*.23+5),Bm.env);A.high=mix(.26+.16*vnoise(t*.17+71)+.05*vnoise(t*.53+2),Bh.env);A.beat=mix(0,hb);A.snap=mix(0,hh);
+ A.energy+=((live?(Bb.env+Bm.env)*.5:0)-A.energy)*(1-exp(-dt/6))};
+let ac,an,freq,edges,tilt,loud=-40,el,src,timer=0,mode='';
+const raw=new Float32Array(30);
+const ensure=()=>{if(!ac){ac=new(window.AudioContext||webkitAudioContext)();an=ac.createAnalyser();an.fftSize=1024;an.smoothingTimeConstant=0;an.connect(ac.destination);freq=new Float32Array(512);const hz=ac.sampleRate/1024,top=min(16000,ac.sampleRate/2-hz);edges=[];let pv=1;for(let b=0;b<=30;b++){pv=min(511,max(pv+(b?1:0),floor(40*Math.pow(top/40,b/30)/hz)));edges.push(pv)}tilt=edges.map(e=>3*Math.log2(max(1,e*hz/40)))}ac.resume()};
+const readSound=()=>{if(!mode||!ac||(mode==='file'&&el.paused))return false;an.getFloatFrequencyData(freq);const db=[];let m=-120;for(let b=0;b<30;b++){let p=-200;for(let k=edges[b];k<max(edges[b]+1,edges[b+1]);k++)p=max(p,freq[k]);db.push(p+6+tilt[b]);m=max(m,db[b])}loud=max(m,loud-.045,-40);for(let b=0;b<30;b++){const v=clamp((db[b]-loud+30)/30,0,1);raw[b]=v*v*(3-2*v)}return m>-70};
+const stop=()=>{clearInterval(timer);mode='';if(el){el.pause();URL.revokeObjectURL(el.src);src.disconnect();el=null}bus?.disconnect();bus=null;$('beat').setAttribute('aria-pressed',false)};
+let bus=null;
+const beat=()=>{stop();ensure();mode='beat';$('beat').setAttribute('aria-pressed',true);bus=ac.createGain();bus.gain.value=.7;bus.connect(an);
+ const nb=ac.createBuffer(1,ac.sampleRate*.3,ac.sampleRate),nd=nb.getChannelData(0);for(let i=0;i<nd.length;i++)nd[i]=R()*2-1;
+ const env=(t,v,d)=>{const g=ac.createGain();g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);g.connect(bus);return g};
+ const osc=(type,f,t,v,d,f2)=>{const o=ac.createOscillator();o.type=type;o.frequency.setValueAtTime(f,t);if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+.09);o.connect(env(t,v,d));o.start(t);o.stop(t+d)};
+ const noise=(t,v,d,f)=>{const n=ac.createBufferSource(),q=ac.createBiquadFilter();n.buffer=nb;q.type='highpass';q.frequency.value=f;n.connect(q);q.connect(env(t,v,d));n.start(t);n.stop(t+d)};
+ const N=[55,55,65.4,49],L=[440,523,659,784,659,523,587,494];let s=0,at=ac.currentTime+.1;const st=60/116/4;
+ const run=()=>{while(at<ac.currentTime+.25){const q=s%16,bar=(s>>4)%8,n=N[(s>>4)%4];if(q%4===0&&!(bar===7&&q>7))osc('sine',150,at,.95,.3,48);if(q===4||q===12)noise(at,.4,.18,1500);if(q%2===0)noise(at,q%4===2?.22:.1,.05,7000);if(q%4===2)osc('sawtooth',n*2,at,.14,.2);if(bar>1&&q%2===0)osc('triangle',L[(s/2+bar)%8|0]*(bar>5?2:1),at,.13,.28);s++;at+=st}};run();timer=setInterval(run,60)};
+
+// ---- GL
+const cv=$('c'),gl=cv.getContext('webgl2',{alpha:false,antialias:false,depth:false,powerPreference:'high-performance'});
+if(!gl)$('e').hidden=false;else{
+const HDR=!!(gl.getExtension('EXT_color_buffer_float')||gl.getExtension('EXT_color_buffer_half_float')),OUT=HDR?1:.4;
+const prog=(v,f,defs='')=>{const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,'#version 300 es\n'+defs+S.PRE+s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(h));gl.attachShader(p,h)}gl.linkProgram(p);const c={},u=n=>n in c?c[n]:c[n]=gl.getUniformLocation(p,n);
+ return{p,use(){gl.useProgram(p)},i(n,x){gl.uniform1i(u(n),x)},f(n,...a){gl['uniform'+a.length+'f'](u(n),...a)},v2(n,a){gl.uniform2fv(u(n),a)},m3(n,a){gl.uniformMatrix3fv(u(n),false,a)},tex(n,k,t,g=gl.TEXTURE_2D){gl.activeTexture(gl.TEXTURE0+k);gl.bindTexture(g,t);gl.uniform1i(u(n),k)}}};
+const target=()=>({w:0,h:0,size(w,h){this.w=w;this.h=h;if(!this.tex){this.tex=gl.createTexture();this.fb=gl.createFramebuffer()}gl.bindTexture(gl.TEXTURE_2D,this.tex);for(const p of[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,p,gl.LINEAR);for(const p of[gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D,0,HDR?gl.RGBA16F:gl.RGBA8,w,h,0,gl.RGBA,HDR?gl.HALF_FLOAT:gl.UNSIGNED_BYTE,null);gl.bindFramebuffer(gl.FRAMEBUFFER,this.fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,this.tex,0);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT)},bind(){gl.bindFramebuffer(gl.FRAMEBUFFER,this.fb);gl.viewport(0,0,this.w,this.h)}});
+const C=S.COMMON,pNoise=prog(S.FULL_V,S.NOISE_F),pGas=prog(S.FULL_V,C+S.GAS_F),pAcc=prog(S.FULL_V,S.ACCUM_F),pDot=prog(C+S.PARTICLE_V,C+S.PARTICLE_F,'#define SEGS 1\n'),pStr=prog(C+S.PARTICLE_V,C+S.PARTICLE_F,'#define SEGS 10\n'),pRib=prog(C+S.RIBBON_V,S.RIBBON_F),pComp=prog(S.FULL_V,S.COMPOSITE_F),pHigh=prog(S.FULL_V,S.HIGH_F),pBlur=prog(S.FULL_V,S.BLUR_F),pComb=prog(S.FULL_V,S.COMBINE_F),pFin=prog(S.FULL_V,S.FINAL_F);
+const T3=gl.TEXTURE_3D,noiseT=gl.createTexture();gl.bindTexture(T3,noiseT);gl.texStorage3D(T3,8,gl.RGBA8,128,128,128);gl.texParameteri(T3,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(T3,gl.TEXTURE_MAG_FILTER,gl.LINEAR);for(const p of[gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T,gl.TEXTURE_WRAP_R])gl.texParameteri(T3,p,gl.REPEAT);
+const nfb=gl.createFramebuffer(),black=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,black);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+const attr=(l,n,d,inst)=>{gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(d),gl.STATIC_DRAW);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,n,gl.FLOAT,false,0,0);if(inst)gl.vertexAttribDivisor(l,1)};
+const at=(r,x)=>r[0]+(r[1]-r[0])*x;
+const LAY=[{n:'stars',segs:1,count:9000,len:160,r:[9,85],rp:.7,size:[.05,.17],br:[.18,1],hot:.05,sp:[1,1],hg:.5,mp:3,tr:1,ce:.5,cm:0,gl:0,mc:0,ff:.72,sf:.55},{n:'dust',segs:1,count:36000,len:36,r:[.9,6.2],rp:.9,size:[.006,.02],br:[.35,1.6],hot:.07,sp:[.85,1.15],hg:1.1,mp:12,tr:.45,ce:.1,cm:1,gl:1,mc:0,ff:.45,sf:.5},{n:'motes',segs:1,count:240,len:9,r:[.25,2.6],rp:.6,size:[.01,.03],br:[.14,.42],hot:0,sp:[.6,.9],hg:.3,mp:14,tr:.2,ce:.6,cm:1,gl:0,mc:3,ff:.72,sf:1},{n:'streaks',segs:10,count:2400,len:50,r:[.7,7],rp:.75,size:[.008,.022],br:[1.6,5],hot:.08,sp:[1,1.8],hg:.8,mp:4,tr:1,ce:.12,cm:2,gl:.4,mc:0,ff:.72,sf:.67}];
+for(const l of LAY){l.vao=gl.createVertexArray();gl.bindVertexArray(l.vao);const s=[],a=[],b=[];for(let i=0;i<=l.segs;i++)s.push(i/l.segs,-1,0,i/l.segs,1,0);attr(0,3,s);for(let i=0;i<l.count;i++){a.push(R()*TAU,at(l.r,Math.pow(R(),l.rp)),R()*l.len,R());const z=R();b.push(at(l.size,z*z),at(l.br,R())*(R()<l.hot?2.2:1),max(1,Math.round(at(l.sp,R())*20))/20,R())}attr(1,4,a,1);attr(2,4,b,1)}
+const rv=gl.createVertexArray();gl.bindVertexArray(rv);{const s=[],a=[],b=[];for(let i=0;i<=160;i++)s.push(i/160,-1,i/160,1);attr(0,2,s);for(let i=0;i<40;i++){a.push(R()*TAU,.42+R()*.48,R()*72,R());b.push(10+R()*16,.025+Math.pow(R(),1.6)*.07,(.35+R()*.9)*(R()<.15?1.8:1),R())}attr(1,4,a,1);attr(2,4,b,1)}
+gl.bindVertexArray(null);
+const KER=[6,10,14,18,22].map(r=>{const s=r/3,g=[];for(let i=0;i<=r;i++)g.push(i<r?exp(-.5*i*i/(s*s)):0);const sum=2*g.reduce((a,b)=>a+b)-g[0],o=[];for(let i=1;i<r;i+=2){const a=g[i],b=g[i+1];o.push((i*a+(i+1)*b)/(a+b),(a+b)/sum)}return{w0:g[0]/sum,o:new Float32Array(o)}});
+const TI=[[400,.3,26,0,.35,.5,.55],[480,.36,32,0,.5,.65,.7],[560,.42,38,1,.7,.8,.85],[640,.48,44,1,.85,1,1],[720,.55,52,1,1,1,1]];
+const gas=target(),acc=[target(),target()],scene=target(),mips=[0,1,2,3,4].map(target),tmps=[0,1,2,3,4].map(target),bo=target();
+let ti=1,ceil=4,W=1,H=1,fresh=true,ai=0;
+const size=()=>{const q=min(devicePixelRatio||1,3),w=innerWidth*q,h=innerHeight*q,k=min(1,900/min(w,h));W=cv.width=max(1,floor(w*k));H=cv.height=max(1,floor(h*k));const t=TI[ti],z=min(1,t[0]/min(W,H)),sw=max(16,floor(W*z)),sh=max(16,floor(H*z));scene.size(sw,sh);const gw=max(16,floor(sw*t[1])),gh=max(16,floor(sh*t[1]));gas.size(gw,gh);acc.forEach(a=>a.size(gw,gh));fresh=true;if(HDR){let bw=sw>>1,bh=sh>>1;for(let i=0;i<5;i++){bw=max(1,bw>>1);bh=max(1,bh>>1);mips[i].size(bw,bh);tmps[i].size(bw,bh)}bo.size(mips[0].w,mips[0].h)}};
+addEventListener('resize',size);size();
+const tri=()=>{gl.bindVertexArray(null);gl.drawArrays(gl.TRIANGLES,0,3)};
+let slice=0;const makeNoise=()=>{gl.disable(gl.BLEND);gl.bindFramebuffer(gl.FRAMEBUFFER,nfb);gl.viewport(0,0,128,128);pNoise.use();pNoise.f('uSize',128);for(let i=0;i<8;i++,slice++){gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,noiseT,0,slice);pNoise.f('uLayer',slice);tri()}if(slice>=128){gl.bindTexture(T3,noiseT);gl.generateMipmap(T3)}};
+
+let soft=false,vr=1,vivid=1,time=0,travel=0,flow=0,rot=0,evo=0,pc=0,frame=0,speed=0,inflow=0,rr=0,lx=0,ly=0,roll=0,focal=1,camZ=0,path=[0,0,0,0],pang=0,bloom=.4,expo=1.45,pv={roll:0,focal:1,lx:0,ly:0,travel:0,flow:0,rot:0};
+const mv=(s,v)=>s+(v-s)*vr,tun=z=>{const k=TAU/1600;return[sin(z*k*11)*path[0]+sin(z*k*27+1.3)*path[1],cos(z*k*8)*path[2]+sin(z*k*21+.7)*path[3]]};
+const step=dt=>{time+=dt;D.update(dt,A.energy*A.presence);const P=D.P,calm=.72+.28*A.presence,to=soft?0:1;vr+=(to-vr)*(1-exp(-dt/.45));if(abs(to-vr)<5e-3)vr=to;vivid=vr*vr*(3-2*vr);
+ speed=P.speed*mv(1,1.35)*calm*(.8+.7*A.bass+1.3*A.beat);inflow=P.inflow*(.7+.5*A.bass+.7*A.beat);rr=P.twist*speed+P.spin*calm*(1+1.2*A.mid+1.5*A.beat);travel+=speed*dt;flow+=inflow*dt;rot+=rr*dt;evo+=dt*P.evoRate*(.7+.3*calm)*(1+1.6*A.mid);pc+=dt*(1+1.6*A.bass+3*A.beat);frame++;
+ camZ=wrap(travel,1600);const c=P.curve;path=[c*1.7,c*.55,c*1.3,c*.5];roll=P.roll*(vnoise(time*.045+3.1)*.75+vnoise(time*.12+9.7)*.25)+.12*sin(rot*.13);const a=tun(camZ),b=tun(camZ+8);lx=P.lookFollow*(b[0]-a[0])/8+P.wander*vnoise(time*.06+21);ly=P.lookFollow*(b[1]-a[1])/8+P.wander*vnoise(time*.06+57);
+ focal=P.focal*(1+.07*A.beat);pang=P.planeAngle+.14*P.planar*vnoise(time*.035+91)-wrap(rot,TAU);bloom=P.bloom*mv(1,1.3)*(.85+.3*A.bass+.65*A.beat);expo=P.exposure*mv(1,1.12)*(.95+.16*A.beat)};
+const shared=p=>{const P=D.P;p.f('uPathA',...path);p.f('uTwist',P.twist);p.f('uRot',wrap(rot,TAU));p.f('uShear',P.shear);p.f('uFunnel',P.funnel);p.f('uFunnelLen',P.funnelLen);p.f('uLook',lx,ly);p.f('uRoll',roll);p.f('uFocal',focal);p.f('uCamZ',camZ);p.f('uOut',OUT);p.f('uPlanar',P.planar);p.f('uPlaneGap',P.gap);p.f('uPlaneAngle',pang);p.f('uPlaneOffset',P.planeOffset);p.f('uBokehSize',1);p.f('uBokehOpacity',.85);p.f('uBokehCap',.018);p.f('uBokehNear',.25,1.8);p.f('uBokehCeil',.684);p.f('uVivid',vivid);p.f('uRadius',P.radius*(1+.1*A.beat));p.f('uXY',P.xy*mv(1,1.3));p.f('uHueC',P.hueC+.04*vnoise(time*.03+77));p.f('uHueS',P.hueS);p.f('uFlowZ',wrap(flow,1600));p.f('uD0',fr(evo*.011),fr(-evo*.008),fr(evo*.019))};
+const render=()=>{const P=D.P,t=TI[ti],light=P.light*(.6+.8*A.bass+1.2*A.beat),lh=.5+.5*sin((P.hueC+.2)*TAU),lg=.78+.06*lh,lb=.58+.3*lh;gl.disable(gl.BLEND);
+ const br=P.breath*(vnoise(time*.085+40)*.8+.2*sin(time*.52));gas.bind();let p=pGas;p.use();shared(p);p.tex('uNoise',0,noiseT,T3);p.f('uRes',gas.w,gas.h);p.i('uSteps',t[2]);p.f('uShadow',t[3]);p.f('uFrame',frame%10000);p.f('uD1',fr(-evo*.006),fr(evo*.009),fr(evo*.013));p.f('uD2',fr(evo*.031),fr(evo*.022),fr(-evo*.04));
+ for(const[n,v]of[['uShell',P.shell],['uDensity',P.density*(1+.7*br)*(1+.2*A.bass)],['uThr',P.thr-.035*br],['uKnee',P.knee],['uWarpAmt',P.warp*(.75+.75*A.mid)],['uDetail',P.detail*(.8+.5*A.high)],['uWisp',P.wisp*(.8+.5*A.high)],['uDust',P.dust],['uBand',P.band],['uBandPhase',wrap(evo*.35,TAU)],['uHueR',P.hueR],['uCoreGold',P.coreGold],['uFog',P.fog],['uNear',P.near],['uSpectrum',P.spectrum],['uSideHue',P.sideHue],['uVeins',P.veins*vivid*(.7+.6*A.high+1.1*A.snap)],['uGlow',P.glow*mv(1,.7)],['uPulse',0],['uLight',light*mv(1,.3)]])p.f(n,v);p.f('uLightCol',1,lg,lb);tri();
+ const wr=acc[ai],rd=acc[1-ai];ai=1-ai;const lo=clamp((speed-4)/10,0,1);wr.bind();p=pAcc;p.use();p.tex('uCur',0,gas.tex);p.tex('uPrev',1,rd.tex);p.f('uRes',gas.w,gas.h);p.f('uHist',fresh?0:Math.pow(.84+.07*lo-.12*min(1,A.beat),sdt*60));p.f('uApproach',(travel-pv.travel)-(flow-pv.flow));p.f('uShellR',P.radius*(1-.35*P.funnel)*(1-P.planar)+max(P.gap,.8)*P.planar);p.f('uDRot',rot-pv.rot);p.f('uLoose',lo);p.f('uTent',mv(1,.7));p.f('uCamCur',roll,focal,lx,ly);p.f('uCamPrev',pv.roll,pv.focal,pv.lx,pv.ly);tri();fresh=false;pv={roll,focal,lx,ly,travel,flow,rot};
+ const sw=scene.w,sh=scene.h;scene.bind();p=pComp;p.use();p.tex('uNeb',0,wr.tex);p.tex('uNoise',1,noiseT,T3);p.f('uRes',sw,sh);p.f('uNebRes',gas.w,gas.h);const cr=cos(roll),sr=sin(roll),cx=-lx*focal,cy=-ly*focal;p.f('uCenter',cr*cx-sr*cy,sr*cx+cr*cy);p.f('uBlur',min(.05,P.blur*speed/16));p.f('uLight',light*mv(1,.35));p.f('uLightCol',1,lg,lb);p.f('uGasGain',.82+.28*A.bass+.6*A.beat);p.f('uHaze',P.haze*(.9+.5*A.beat));p.f('uHazeHue',P.hazeHue+.05*vnoise(time*.02+5));p.f('uHazeRot',wrap(rot*.5+roll,TAU));p.f('uHazeZ',fr(time*.0021));p.f('uCoreDark',max(P.coreDark,.3*vr));p.f('uRing',P.ring*(.7+.5*A.bass+.9*A.beat));p.f('uOut',OUT);p.f('uSharpen',0);tri();
+ gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);const px=min(sw,sh)/720,rb=P.ribbons*(.65+.45*A.bass+.8*A.beat+.9*P.jag*A.snap);
+ if(rb>.002){p=pRib;p.use();shared(p);p.f('uTravelMod',wrap(travel,72));p.f('uFlowMod',wrap(flow,72));p.f('uWin',72);p.f('uRes',sw,sh);p.f('uAmount',rb);p.f('uHelix',P.helix);p.f('uUndulate',P.undulate*(1+.7*A.mid));p.f('uEvo',wrap(evo*4,600));p.f('uFlowPhase',wrap(pc*8,600));p.f('uSegH',1/160);p.f('uMaxPx',max(4,18*px*t[6]));p.f('uFar',min(42,P.ribbonFar));p.f('uWidth',P.ribbonWidth*(1+.35*A.beat));p.f('uJag',P.jag);gl.bindVertexArray(rv);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,322,floor(40*t[5]))}
+ let bd=null;for(const l of LAY){p=l.segs===1?pDot:pStr;if(p!==bd){p.use();shared(p);p.tex('uNoise',0,noiseT,T3);p.f('uRes',sw,sh);p.f('uTime',wrap(time,600));bd=p}
+  const du=l.n==='dust',st=l.n==='stars',sk=l.n==='streaks',am=st?P.stars*mv(1,1.6)*(.75+.5*A.high+.7*A.snap):du?P.glitter*mv(1,3)*(.7+.5*A.high+.9*A.snap):sk?max(P.streaks,.3*vr)*(.55+.6*A.bass+1.3*A.beat):P.motes*mv(1,.7)*(.9+.4*A.beat);if(am<.002)continue;const s=.03*P.trail*l.tr*(du?mv(1,2.5):1);
+  for(const[n,v]of[['uLen',l.len],['uTravelMod',wrap(travel,l.len*20)],['uFlowMod',wrap(flow,l.len)],['uCamTrail',speed*s],['uFlowTrail',inflow*s],['uRotTrail',rr*s],['uAmount',am],['uHigh',min(1.5,A.high+.6*A.snap)],['uHighGain',l.hg],['uMaxPx',max(2,l.mp*px*t[6])],['uCentre',du||st?mv(l.ce,.015):l.ce],['uCoreDark',P.coreDark],['uFarFade',l.ff],['uAperture',P.aperture*mv(1,.6)],['uFocus',P.focus],['uMinCoc',l.mc],['uGasGlitter',l.gl],['uColorMode',l.cm],['uSizeMul',(du||sk?mv(1,1.5):1)*(1+.25*(sk?A.beat:A.snap))]])p.f(n,v);
+  gl.bindVertexArray(l.vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,(l.segs+1)*2,max(1,floor(l.count*(l.n==='motes'?1:t[4])*mv(l.sf,1))))}
+ gl.disable(gl.BLEND);
+ if(HDR){mips[0].bind();p=pHigh;p.use();p.tex('tx',0,scene.tex);p.f('uTh',.95);p.f('uKnee',.45);tri();p=pBlur;p.use();for(let i=0;i<5;i++){const k=KER[i],m=mips[i],q=tmps[i];p.i('uN',k.o.length/2);p.f('uW0',k.w0);p.v2('uOW',k.o);q.bind();p.tex('tx',0,i?mips[i-1].tex:m.tex);p.f('uDir',1/m.w,0);tri();m.bind();p.tex('tx',0,q.tex);p.f('uDir',0,1/m.h);tri()}bo.bind();p=pComb;p.use();for(let i=0;i<5;i++)p.tex('b'+i,i,mips[i].tex);p.f('uStrength',bloom);p.f('uRadius',.68);tri()}
+ gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);p=pFin;p.use();p.tex('tDiffuse',0,scene.tex);p.tex('tBloom',1,HDR?bo.tex:black);p.m3('uHue',[1,0,0,0,1,0,0,0,1]);p.f('uExposure',expo);p.f('uSat',P.sat*mv(1,1.22));p.f('uVignette',.42);p.f('uCA',.0012+.004*A.beat);p.f('uIn',1/OUT);p.f('uHuePreserve',mv(.42,.55));p.f('uContrast',.3*vr);p.f('uVibrance',.35*vr);p.f('uRes',W,H);tri()};
+let last=performance.now(),sdt=1/60,ema=1/60,slow=0,good=0,cool=3,lastLive=-1e9;
+const adapt=dt=>{ema+=(dt-ema)*.05;cool-=dt;if(cool>0)return;if(ema>1/50){slow+=dt;good=0}else if(ema<1/57){good+=dt;slow=0}else slow=good=0;const re=()=>{slow=good=0;cool=2.5;size()};if(slow>1.5&&ti>0){ceil=--ti;ema=1/55;re()}else if(good>5&&ti<ceil){ti++;re()}};
+const tick=(dt,now)=>{sdt+=(min(dt,.05)-sdt)*.12;const ok=readSound();if(ok)lastLive=now;else raw.fill(0);listen(raw,!!mode&&now-lastLive<500,min(dt,.05));step(sdt);render()};
+const loop=now=>{requestAnimationFrame(loop);let dt=(now-last)/1000;if(dt<.0125)return;last=now;if(slice<128){makeNoise();return}if(!(dt>0)||dt>.25)dt=sdt;tick(dt,now);adapt(dt)};
+requestAnimationFrame(loop);
+cv.addEventListener('webglcontextlost',()=>location.reload());
+}
+
+// ---- controls: hidden until the picture is tapped
+let hide=0;const show=v=>{$('p').hidden=!v;clearTimeout(hide);if(v)hide=setTimeout(()=>show(false),9000)};
+cv.addEventListener('click',()=>show($('p').hidden));cv.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')show($('p').hidden)});$('p').addEventListener('click',()=>show(true));
+$('beat').onclick=()=>mode==='beat'?stop():beat();$('stop').onclick=stop;
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;stop();ensure();el=new Audio(URL.createObjectURL(f));el.loop=true;src=ac.createMediaElementSource(el);src.connect(an);mode='file';el.play().catch(stop);e.target.value=''};
+const names={drift:'انجراف',warp:'اندفاع',corridor:'ممر الطاقة',vortex:'دوامة',exhale:'هدوء',plane:'طيف',twin:'مستويان',storm:'عاصفة',ink:'حبر'};
+$('ph').innerHTML='<button data-i="" aria-pressed="true">تلقائي</button>'+PHASES.map(p=>`<button data-i="${p.id}" aria-pressed="false">${names[p.id]}</button>`).join('');
+$('ph').onclick=e=>{const b=e.target.closest('button');if(!b)return;D.lock(b.dataset.i);for(const x of $('ph').children)x.setAttribute('aria-pressed',x===b)};
+const look=s=>{soft=s;$('viv').setAttribute('aria-pressed',!s);$('sof').setAttribute('aria-pressed',s)};$('viv').onclick=()=>look(false);$('sof').onclick=()=>look(true);
+}
+</script></body></html>

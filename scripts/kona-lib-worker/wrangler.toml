@@ -1,0 +1,9 @@
+name = "kona-lib"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+routes = [ { pattern = "nilex.work/kona/lib/*", zone_name = "nilex.work" } ]
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "nilex-work-downloads"
